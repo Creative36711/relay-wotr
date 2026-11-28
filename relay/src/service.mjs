@@ -41,6 +41,9 @@ export function createMemoryState() {
     lock: null,        // { owner, until }
     lastTick: 0,
     lastStep: null,
+    // Разбор приостановленных строк последним шагом: что служба оставила
+    // человеку и почему (D-031).
+    blockedAudit: [],
     // Просьба «дожать ход»: админ-вкладка забирает её на своём тике.
     nudge: null,
     paused: false,
@@ -80,7 +83,7 @@ const SLOT_CACHE_MS = 30000;
 
 /** Кеш справочника ролей: настройка, а не данные миссии. */
 const ROLES_CACHE_MS = 60000;
-const SUPPORTED_SCRIPT_VERSION = "1.36.7";
+const SUPPORTED_SCRIPT_VERSION = "1.36.8";
 const TURN_REQUEST_TTL_MS = 15 * 60_000;
 const TURN_REQUEST_CLAIM_MS = 30_000;
 const CLIENT_ACTIVE_MS = 3 * 60_000;
@@ -1392,41 +1395,105 @@ export function createService({
       const AUTO_RETURN_MARK = "возвращено службой";
       const toRequeue = [];
       const toCancel = [];
+      const untouched = [];
+      const readyFor = (role) => (data.instances || [])
+        .filter((row) => norm(row.role) === norm(role) && norm(row.url) && norm(row.state) === AGENT_STATE.CREATED);
       for (const item of data.queue) {
         if (norm(item["Статус"]) !== QUEUE.BLOCKED) continue;
         const role = String(item["Роль"] || "");
-        const slot = String(item["Слот"] || "");
         const kind = norm(item["Вид"]);
-        const pair = agentDecision({ role, slot, instances: data.instances || [], legacyUrl: "" });
-        if (pair.action === "use" && pair.url) {
-          if (String(item["Комментарий"] || "").includes(AUTO_RETURN_MARK)) continue;
-          toRequeue.push({ item, why: `пара ${role} × ${slot} готова — адрес есть, причина отказа устранена` });
+        // Слот берём не только из «Слота»: у выдачи он пуст, а фактический
+        // адресат записан в «Взял слот» — там его оставил прошлый захват.
+        //
+        // D-031. Ровно на этом сломался разбор 28.11: строка карточки
+        // `41f6f0cf` имела пустой «Слот» и `worker-2` в «Взял слот», служба
+        // смотрела только «Слот», получала пусто и до правила не доходила.
+        // Строка висела сутки, хотя пара worker-2 была готова и с адресом.
+        const declared = String(item["Слот"] || "").trim();
+        const taken = String(item["Взял слот"] || "").trim();
+        const ready = readyFor(role);
+        const effectiveSlot = declared || taken || (ready.length === 1 ? ready[0].slot : "");
+        if (!effectiveSlot) {
+          untouched.push({ item, why: `у роли ${role || "не названа"} нет ни слота в строке, ни живого адреса в «Экземплярах»` });
           continue;
         }
-        const elsewhere = (data.instances || []).find((row) =>
-          norm(row.role) === norm(role) && norm(row.url) && norm(row.state) === AGENT_STATE.CREATED);
-        if (elsewhere && slot) {
-          toCancel.push({
-            item,
-            why: kind === PROVISION_KIND
-              ? `у роли ${role} уже есть адрес в ${elsewhere.slot} — второе создание агента не нужно`
-              : `у роли ${role} нет адреса в ${slot}, он есть в ${elsewhere.slot} — строку некому выдать`,
-          });
+        const pair = agentDecision({ role, slot: effectiveSlot, instances: data.instances || [], legacyUrl: "" });
+        const pairReady = pair.action === "use" && Boolean(pair.url);
+        const otherReady = ready.find((row) => norm(row.slot) !== norm(effectiveSlot));
+        if (kind === PROVISION_KIND) {
+          if (pairReady) {
+            toCancel.push({ item, why: `у пары ${role} × ${effectiveSlot} уже есть адрес — создавать агента заново не нужно` });
+            continue;
+          }
+          if (ready.length) {
+            toCancel.push({ item, why: `у роли ${role} уже есть адрес в ${ready[0].slot} — второе создание агента не нужно` });
+            continue;
+          }
+          untouched.push({ item, why: `агента ${role} в ${effectiveSlot} действительно нет, и другого адреса у роли тоже нет` });
+          continue;
         }
+        if (pairReady) {
+          if (String(item["Комментарий"] || "").includes(AUTO_RETURN_MARK)) {
+            untouched.push({ item, why: `строка уже возвращалась службой; повторно не трогаю, чтобы не крутить петлю` });
+            continue;
+          }
+          toRequeue.push({
+            item, slot: effectiveSlot,
+            why: `пара ${role} × ${effectiveSlot} готова — адрес есть, причина отказа устранена`,
+          });
+          continue;
+        }
+        if (otherReady) {
+          if (String(item["Комментарий"] || "").includes(AUTO_RETURN_MARK)) {
+            untouched.push({ item, why: `строка уже возвращалась службой; повторно не трогаю` });
+            continue;
+          }
+          // Слот в строке мёртв, но у роли есть живой адрес в другом: работу не
+          // теряем — перенаправляем строку на пару, которая может её принять.
+          toRequeue.push({
+            item, slot: otherReady.slot,
+            why: `у роли ${role} нет адреса в ${effectiveSlot}, он есть в ${otherReady.slot} — строку перенаправляю туда`,
+          });
+          continue;
+        }
+        untouched.push({
+          item,
+          why: `адреса у пары ${role} × ${effectiveSlot} нет, и другого адреса у роли тоже нет: ` +
+            "сначала нужно создать агента",
+        });
       }
-      for (const { item, why } of toRequeue) {
+      // Итог разбора — одной строкой в журнал, даже когда всё оставлено
+      // человеку. Без этой строки в отчёте видно только «1 приостановленная
+      // строка» и ничего о том, почему служба её не взяла (D-031).
+      if (toRequeue.length || toCancel.length || untouched.length) {
+        await record({
+          kind: "queue", level: untouched.length ? "warn" : "info",
+          text: `разбор приостановленных строк: вернуть ${toRequeue.length}, снять ${toCancel.length}, ` +
+            `оставить человеку ${untouched.length}`,
+          data: {
+            requeue: toRequeue.map((entry) => ({ itemId: entry.item["ID"], role: entry.item["Роль"], slot: entry.slot })),
+            cancel: toCancel.map((entry) => ({ itemId: entry.item["ID"], role: entry.item["Роль"], why: entry.why })),
+            untouched: untouched.map((entry) => ({ itemId: entry.item["ID"], role: entry.item["Роль"], why: entry.why })),
+          },
+        });
+      }
+      for (const { item, why, slot } of toRequeue) {
         const index = data.queue.findIndex((row) => norm(row["ID"]) === norm(item["ID"]));
         if (index < 0) continue;
         const updated = {
-          ...item, "Статус": QUEUE.WAITING, "Взял слот": "", "Взято в": "", "Готово в": "",
+          ...item, "Слот": slot, "Статус": QUEUE.WAITING, "Взял слот": "", "Взято в": "", "Готово в": "",
           "Комментарий": `${why}. ${AUTO_RETURN_MARK}`,
         };
         await store.updateRange("queue", index + 2, [queueToRow(updated)]);
         data.queue[index] = updated;
         await record({
           kind: "queue", level: "info",
-          text: `возвращено службой: «${item["Заголовок"] || item["Карточка"] || item["ID"]}» (${item["Роль"] || "роль не названа"}) — ${why}`,
-          card: item["Карточка"], data: { itemId: item["ID"], role: item["Роль"], slot: item["Слот"] },
+          text: `возвращено службой: «${item["Заголовок"] || item["Карточка"] || item["ID"]}» (${item["Роль"] || "роль не названа"}) → ${slot} — ${why}`,
+          card: item["Карточка"],
+          data: {
+            itemId: item["ID"], role: item["Роль"], slot,
+            declaredSlot: item["Слот"] || "", takenSlot: item["Взял слот"] || "",
+          },
         });
       }
       for (const { item, why } of toCancel) {
@@ -1439,6 +1506,20 @@ export function createService({
           kind: "queue", level: "info",
           text: `снято службой: «${item["Заголовок"] || item["Карточка"] || item["ID"]}» (${item["Роль"] || "роль не названа"}) — ${why}`,
           card: item["Карточка"], data: { itemId: item["ID"], role: item["Роль"], slot: item["Слот"] },
+        });
+      }
+      // Строки, которые служба не тронула, тоже объясняются — и в журнале, и в
+      // снимке. Раньше человек видел «1 приостановленная строка» без причины, и
+      // следующий разбор начинался с догадок.
+      memory.blockedAudit = untouched.map(({ item, why }) => ({
+        itemId: item["ID"], role: item["Роль"] || "", slot: item["Слот"] || "",
+        takenSlot: item["Взял слот"] || "", kind: item["Вид"] || "", why,
+      }));
+      for (const entry of memory.blockedAudit) {
+        await record({
+          kind: "queue", level: "warn",
+          text: `оставлено человеку: строка ${entry.itemId} (${entry.role || "роль не названа"}) — ${entry.why}`,
+          data: entry,
         });
       }
 
@@ -1820,6 +1901,7 @@ export function createService({
       paused: memory.paused,
       pauseReason: memory.pauseReason,
       lastStep: memory.lastStep,
+      blockedAudit: memory.blockedAudit || [],
       maxParallel: Number(data.settings["cycle.maxParallel"]) || 1,
       // «Экземпляры» — адрес пары (роль × слот) — обязательны во снимке.
       //

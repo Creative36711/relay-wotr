@@ -365,14 +365,22 @@ function operatorGuidance(shot) {
   // снимается, когда пара уже готова).
   if (Number(shot.counts?.blocked || 0) > 0) {
     const first = (shot.queue || []).find((item) => String(item["Статус"] || "").toLowerCase() === "blocked") || {};
-    const reason = redactDiagnosticText(String(first["Комментарий"] || "").slice(0, 240));
+    // D-031: причина — сначала разбор службы («почему строку не взяли»),
+    // и только потом текст прошлого отказа. Разбор объясняет, что мешает
+    // именно сейчас; «битый id» из прошлого отказа ничего не говорит о
+    // сегодняшнем состоянии.
+    const audit = Array.isArray(shot.blockedAudit) ? shot.blockedAudit : [];
+    const auditLine = audit.length
+      ? audit.map((entry) => `${entry.role || entry.itemId}: ${entry.why}`).join("; ")
+      : "";
+    const reason = redactDiagnosticText(auditLine || String(first["Комментарий"] || "")).slice(0, 400);
     return {
       tone: "warn", mark: "!",
       title: `Ждут решения: ${shot.counts.blocked} ${shot.counts.blocked === 1 ? "строка" : "строки"} в очереди`,
-      detail: (reason ? `Причина: ${reason}. ` : "") +
-        "Эти строки не выдаются, пока причина не устранена, но новой работе не мешают. " +
-        "Нажмите «Шаг»: служба сама уберёт безнадёжные строки и выдаст то, что готово. " +
-        "Если строка снова приостановится — причина будет названа здесь.",
+      detail: (reason ? `Служба объясняет: ${reason}. ` : "") +
+        "Если у пары есть адрес, «Шаг» вернёт строку в работу сам. " +
+        "Если адреса нет ни в этом слоте, ни в другом, работу не выдаст никто: " +
+        "нужно создать агента для этой роли — без этого строка так и останется.",
       canStep: true,
     };
   }
