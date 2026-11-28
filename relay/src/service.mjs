@@ -645,11 +645,27 @@ export function createService({
     // Старые завершённые строки той же пары остаются в книге; выбирать первую
     // по роли/слоту означало бы повторно закрыть историю и оставить новую строку
     // leased навсегда.
+    // D-028: закрываем и `blocked`-строку этой пары.
+    //
+    // Раньше «активным» считалось только `waiting`/`leased`. Но отказ (в том
+    // числе от старой сборки, до D-024) закрывал задание как `blocked`, и
+    // успешное создание агента оставляло эту строку лежать навсегда. 28.11
+    // таких висело две — worker-1 и worker-3 с текстом «в профиле не задан
+    // безопасный bootstrap-пробник», которого в коде уже нет. Пара при этом
+    // давно в порядке: у Integration Auditor в worker-2 есть живой адрес.
+    // Строка-призрак продолжала запирать пульт и выглядеть как отказ.
+    //
+    // Совпадение по паре, а не по `queueId`: вкладка могла не знать ID старой
+    // строки. Успех закрывает её как `done`, потому что работа и правда
+    // сделана: агент создан и адрес записан.
     const taskIndex = data.queue.findIndex((item) => {
-      const active = [QUEUE.WAITING, QUEUE.LEASED].includes(norm(item["Статус"]));
+      const active = [QUEUE.WAITING, QUEUE.LEASED, QUEUE.BLOCKED].includes(norm(item["Статус"]));
       const matchesPair = norm(item["Вид"]) === PROVISION_KIND &&
         norm(item["Роль"]) === norm(name) && norm(item["Слот"]) === norm(target);
-      return active && matchesPair && (!queueId || norm(item["ID"]) === norm(queueId));
+      // По `queueId` — только для незакрытых строк: закрытую строку по ID
+      // переписывать нельзя, это история.
+      const byId = queueId && norm(item["ID"]) === norm(queueId) && active;
+      return active && matchesPair && (!queueId || byId || norm(item["Статус"]) === QUEUE.BLOCKED);
     });
     if (taskIndex >= 0) {
       const item = data.queue[taskIndex];

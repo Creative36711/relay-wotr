@@ -223,12 +223,35 @@ test("blocked queue row is named with its reason instead of a cheerful ready-to-
       "Статус": "blocked", "Комментарий": "роль или её функция изменились перед выдачей",
     }],
   }));
-  assert.equal(result.canStep, false, "шаг не предлагается: он вернётся тем же отказом");
+  // D-028: строка названа с причиной, но шаг больше НЕ запирается.
+  //
+  // D-026 запрещал его целиком — и 28.11 владелец остался с тремя застрявшими
+  // строками и мёртвой кнопкой: ни выдать новую работу, ни сдвинуть старую он
+  // не мог. Петлю ловит служба (она не запрашивает ход при живых blocked), а
+  // пульт обязан оставить человеку действие.
+  assert.equal(result.canStep, true, "шаг остаётся: приостановленные строки не мешают новой работе");
   assert.match(result.title, /приостановлена/);
   assert.match(result.detail, /Integration Auditor/);
   assert.match(result.detail, /роль или её функция изменились/);
   assert.match(result.detail, /«в очередь»/, "названо действие, которое возвращает строку в работу");
   assert.doesNotMatch(result.title, /готов к ручному шагу/);
+});
+
+test("приостановленные строки дают кнопки возврата прямо в подсказке", () => {
+  // 28.11: текст говорил «нажмите «в очередь» в разделе Очередь», а рядом не
+  // было ни одной кнопки, и «Шаг» был мёртв — пульт не разрешал ничего.
+  const result = helpers.operatorGuidance(snapshot({
+    counts: { waiting: 0, inFlight: 0, blocked: 2, slots: 4 },
+    queue: [
+      { "ID": "q-a", "Заголовок": "Integration audit", "Статус": "blocked", "Комментарий": "причина A" },
+      { "ID": "q-b", "Заголовок": "Другая карточка", "Статус": "blocked", "Комментарий": "причина B" },
+    ],
+  }));
+  assert.equal(result.actions.length, 2, "по кнопке на строку");
+  assert.deepEqual(result.actions.map((action) => action.id), ["q-a", "q-b"]);
+  assert.equal(result.actions[0].requeue, true);
+  assert.match(result.actions[0].label, /Вернуть: Integration audit/);
+  assert.match(result.detail, /«Шаг» ниже запрашивает ход Координатора/);
 });
 
 test("waiting work still wins the card, but held rows are mentioned beside it", () => {

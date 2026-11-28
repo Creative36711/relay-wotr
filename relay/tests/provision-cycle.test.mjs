@@ -330,3 +330,30 @@ test("возврат строки из пульта снимает ожидан�
   assert.equal(store.objects("queue").filter((row) => row["Вид"] === "provision").length, 1,
     "новая строка на ту же пару не создана");
 });
+
+test("успешное создание агента закрывает призрачную blocked-строку пары", async () => {
+  // 28.11: отказ (в том числе от сборки до D-024) закрывал задание как
+  // blocked. Пара при этом давно в порядке — у Integration Auditor в worker-2
+  // есть живой адрес, — но строки worker-1 и worker-3 лежали с 08:57 и
+  // продолжали запирать пульт, выглядя как отказ.
+  const { service, store } = makeService({
+    queue: [queueRow({ id: "q-1", role: "Technical Artist", slot: "worker-1" })],
+  });
+  const first = await service.pull({ scriptVersion: "1.34.1", slotId: "worker-1", tab: "aa11" });
+  assert.equal(first.kind, "provision");
+  await service.agentReady({
+    role: "Technical Artist", slotId: "worker-1", tab: "aa11", queueId: first.queueId,
+    failed: true, note: "старый отказ, которого в коде уже нет",
+  });
+  const blockedRow = () => store.objects("queue").find((row) => row["ID"] === first.queueId);
+  assert.equal(blockedRow()["Статус"], "blocked");
+
+  // Человек устранил причину и вкладка сообщает адрес — уже без queueId.
+  const ready = await service.agentReady({
+    role: "Technical Artist", slotId: "worker-1", tab: "bb22",
+    url: "https://arena.example/agent/ta-1",
+  });
+  assert.equal(ready.ok, true);
+  assert.equal(blockedRow()["Статус"], "done", "призрачная строка закрыта, а не осталась висеть");
+  assert.equal(store.objects("queue").filter((row) => row["Вид"] === "provision" && row["Статус"] === "blocked").length, 0);
+});
