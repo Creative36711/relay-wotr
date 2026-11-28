@@ -345,9 +345,34 @@ function operatorGuidance(shot) {
   }
   if (Number(shot.counts?.waiting || 0) > 0) return {
     tone: "ok", mark: "✓", title: "Работа в очереди",
-    detail: `В очереди ${shot.counts.waiting} заданий. При выдаче Relay подберёт подходящий слот/аккаунт с учётом квоты; если пары роль×слот ещё нет, сначала запустит provisioning, затем отправит карточку. Автоцикл сделает это сам; в ручном режиме нажмите «Шаг».`,
+    detail: `В очереди ${shot.counts.waiting} заданий. При выдаче Relay подберёт подходящий слот/аккаунт с учётом квоты; если пары роль×слот ещё нет, сначала запустит provisioning, затем отправит карточку. Автоцикл сделает это сам; в ручном режиме нажмите «Шаг».` +
+      (Number(shot.counts?.blocked || 0) > 0
+        ? ` Отдельно ${shot.counts.blocked} приостановленных строк — их выдача не ждёт, им нужна ваша правка (раздел «Очередь»).`
+        : ""),
     canStep: true,
   };
+  // D-026: приостановленная строка — не «работа в очереди» и не «всё готово».
+  //
+  // 28.11 пульт при такой строке говорил «Relay готов к ручному шагу», человек
+  // жал «Шаг», Координатор называл ту же карточку, `enqueue` отвечал дублем,
+  // и через минуту всё повторялось. Причина стояла в «Очереди», но про неё
+  // нигде не было сказано. Теперь она названа и подсказано, чем чинится.
+  if (Number(shot.counts?.blocked || 0) > 0) {
+    const held = (shot.queue || []).filter((item) => String(item["Статус"] || "").toLowerCase() === "blocked");
+    const first = held[0] || {};
+    const reason = redactDiagnosticText(String(first["Комментарий"] || "").slice(0, 280));
+    const label = String(first["Заголовок"] || first["Карточка"] || "").slice(0, 80);
+    return {
+      tone: "warn", mark: "!",
+      title: `Работа приостановлена: ${shot.counts.blocked} ${shot.counts.blocked === 1 ? "строка" : "строки"} не выдаётся`,
+      detail: (label ? `«${label}»${first["Роль"] ? ` (${first["Роль"]})` : ""}. ` : "") +
+        (reason ? `Причина: ${reason}. ` : "Причина в «Очереди», в строке задания. ") +
+        "Пока причина не устранена, строку не возьмёт ни один слот, и «Шаг» её не сдвинет: Координатор назовёт ту же карточку, а служба ответит, что строка уже есть. " +
+        "Уберите причину (например, роль или адрес агента в «Ролях» и «Экземплярах»), затем в разделе «Очередь» нажмите «в очередь» у этой строки — она снова станет доступной выдаче. " +
+        "Если карточка больше не нужна, нажмите «снять».",
+      canStep: false,
+    };
+  }
   return {
     tone: "ok", mark: "✓", title: shot.mode === "auto" ? "Relay работает автоматически" : "Relay готов к ручному шагу",
     detail: shot.mode === "auto"
@@ -729,15 +754,31 @@ function renderQueue(shot) {
   }
   for (const item of shot.queue) {
     const node = document.createElement("div");
-    node.className = "item";
+    const status = String(item["Статус"] || "").toLowerCase();
+    const blocked = status === "blocked";
+    node.className = `item${blocked ? " blocked" : ""}`;
     node.innerHTML = `
       <span>${escapeHtml(item["Заголовок"] || item["Карточка"])}
         <span class="tag">${escapeHtml(item["Роль"])} · ${escapeHtml(item["Статус"])}${item["Взял слот"] ? ` · ${escapeHtml(item["Взял слот"])}` : ""}</span>
+        ${blocked && item["Комментарий"] ? `<span class="meta">причина: ${escapeHtml(String(item["Комментарий"]).slice(0, 220))}</span>` : ""}
       </span>
       <span class="row">
+        ${blocked ? `<button data-requeue="${item["ID"]}" class="primary" title="Вернуть строку в очередь, когда причина устранена">в очередь</button>` : ""}
         <button data-cancel="${item["ID"]}" class="ghost">снять</button>
       </span>`;
     host.append(node);
+  }
+  // Приостановленная строка — не «работа в очереди»: её никто не выдаст, пока
+  // причину не убрали, и ни один планирующий ход её не сдвинет (D-026). Даём
+  // единственное осмысленное действие — вернуть её в очередь после починки.
+  for (const button of host.querySelectorAll("[data-requeue]")) {
+    button.onclick = async () => {
+      button.disabled = true;
+      const result = await post("/api/control", { action: "requeue", itemId: button.dataset.requeue });
+      if (result?.ok === false) announceAction(result.why || "строку вернуть не удалось", "warn");
+      else announceAction(result?.already ? "строка уже ждёт выдачи" : `строка ${button.dataset.requeue} снова в очереди`);
+      await refresh();
+    };
   }
   for (const button of host.querySelectorAll("[data-cancel]")) {
     button.onclick = async () => {

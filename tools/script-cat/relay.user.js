@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relay — передача хода между агентами
 // @namespace    https://arena.ai/
-// @version      1.36.2
+// @version      1.36.3
 // @updateURL    https://raw.githubusercontent.com/Creative36711/relay-wotr/main/tools/script-cat/relay.user.js
 // @downloadURL  https://raw.githubusercontent.com/Creative36711/relay-wotr/main/tools/script-cat/relay.user.js
 // @description  Цикл Координатор → исполнитель → Координатор: агент сам коммитит, пушит и мержит PR; ScriptCat ждёт мерж и нажимает Continue.
@@ -97,7 +97,7 @@
     // D-073: отпечаток сборки вшивает build.mjs (SHA-256 источника). Номер версии
     // говорит «какой выпуск», отпечаток — «какая именно сборка»: без него проверка
     // «работает новая версия, а не прежняя под новым номером» невозможна.
-    buildFingerprint: "ef1e9053064e7ab9",
+    buildFingerprint: "24c7d5e695f4d218",
     repo: "", // для ссылки на PR из номера
     tickMs: 15000,
     mergeGraceMs: 90000, // сколько ждём мерж, прежде чем нажать кнопки за агента
@@ -895,7 +895,7 @@
 
   const NTFY_BASE = "https://ntfy.sh";
   const SCRIPT_VERSION =
-    (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.36.2";
+    (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.36.3";
 
   /** «https://ntfy.sh/topic?x=1» и «topic» одинаково дают topic. */
   function normalizeNtfyTopic(raw) {
@@ -15655,6 +15655,22 @@
         let problem = "";
         if (typeof relayConfigured === "function" && relayConfigured() && typeof relayEnqueueTask === "function") {
           const queued = await relayEnqueueTask(card, route.roleName);
+          if (queued && queued.ok && queued.duplicate) {
+            // D-026: «уже в очереди» — не новая постановка. Раньше здесь был
+            // общий `ok`, и строка писалась как успех: пульт говорил «поставлена
+            // в очередь Relay», хотя служба ничего не добавила и ничего не
+            // выдаст, пока причину не убрали.
+            const waiting = String(queued.item?.Статус || queued.item?.status || "").toLowerCase() === "waiting";
+            GM_setValue("cfn-dispatch-miss", 0);
+            log(
+              waiting
+                ? `Карточка «${taskTitle(card)}» уже стоит в очереди Relay для ${route.roleName} (${queued.itemId || "строка без ID"}); новую не создаю.`
+                : `Карточка «${taskTitle(card)}» уже в очереди Relay для ${route.roleName} (${queued.itemId || "строка без ID"}, ${queued.item?.Статус || "статус не назван"}); новую не создаю.`,
+              true,
+              { ntfy: "quiet" },
+            );
+            return true;
+          }
           if (queued && queued.ok) {
             GM_setValue("cfn-dispatch-miss", 0);
             log(`Карточка «${taskTitle(card)}» поставлена в очередь Relay для ${route.roleName}; дальше её выдаст служба подходящему слоту.`);
@@ -17951,9 +17967,21 @@
     if ((seenId && nowId && seenId !== nowId) || (seenUrl && confirmedUrl && norm(confirmedUrl) !== seenUrl)) {
       return "агент роли сменился перед выдачей; перечитай «Экземпляры» и выбери роль заново";
     }
-    if (confirmed.length !== 1 || !confirmedUrl || confirmed[0].fn !== role.fn ||
+    if (confirmed.length !== 1 || !confirmed[0] || confirmed[0].fn !== role.fn ||
       !["Executor", "Auditor"].includes(confirmed[0].fn))
       return "роль или её функция изменились перед выдачей; перечитай базу «Роли» и выбери активного исполнителя или аудитора";
+    if (!confirmedUrl) {
+      // D-026: пустой адрес — это не «изменилась функция». 28.11 здесь стояло
+      // общее «роль или её функция изменились», и человек искал правку в
+      // «Ролях», хотя роль была жива, а адреса не было вовсе: снимок службы не
+      // отдавал «Экземпляры», и доставка не видела пару. Называем то, чего
+      // действительно нет, и где это лежит.
+      const addressWhy = typeof roleAddressWhy === "function"
+        ? await roleAddressWhy(confirmed[0].name).catch(() => "")
+        : "";
+      return `у роли «${confirmed[0].name}» нет адреса доставки${addressWhy ? `: ${addressWhy}` : ""}; ` +
+        "проверь пару (роль, слот) в «Экземплярах» и при необходимости запусти создание агента заново";
+    }
 
     // Цель выдачи — репозиторий сессии роли (карта route репозиториев профиля)
     // и его базовая ветка. Техблок, команды gh и проверка PR берутся из этого
@@ -22997,7 +23025,7 @@ function reviewPullRequest({ files, pr, zone } = {}) {
     // впустую. Повторной отправки бояться не надо: шаг не отправляет задание,
     // а `tick` сам видит `pending` и сначала доводит отправку.
     const canTakeNudge = !(typeof stillWorking === "function" && stillWorking());
-    // D-052: просьбу «дожать ход» нельзя забирать вхолостую.
+    // D-025: просьбу «дожать ход» нельзя забирать вхолостую.
     //
     // 28.11 (14:33 МСК) служба записала «пульт просит дочитать ответ», а вкладка
     // ответила «Шаг уже выполняется» — дважды, через сорок пять секунд. Просьба
@@ -23532,7 +23560,7 @@ function reviewPullRequest({ files, pr, zone } = {}) {
   };
 
   /**
-   * D-052: «дожать» пришло, пока шаг уже шёл.
+   * D-025: «дожать» пришло, пока шаг уже шёл.
    *
    * Просьба пульта одноразовая (`takeNudge`): если вкладка её забрала, а шаг
    * сделать не смогла, человек нажимает кнопку второй раз ровно потому, что
@@ -23620,7 +23648,7 @@ function reviewPullRequest({ files, pr, zone } = {}) {
       // это не сбой одного запроса, а поломка: дальше решает Мастер.
       const silentMs = Date.now() - busyAt;
       if (silentMs < 120000) {
-        // D-052: «дожать» при занятом шаге — не отказ. Заявка остаётся до конца
+        // D-025: «дожать» при занятом шаге — не отказ. Заявка остаётся до конца
         // шага (deferNudgeStep), и человеку не приходится жать кнопку второй раз.
         if (fromToggle) {
           const deferred = mode === "read" && typeof deferNudgeStep === "function" && deferNudgeStep("прошлый шаг ещё не закончился");
@@ -24381,7 +24409,7 @@ function reviewPullRequest({ files, pr, zone } = {}) {
       busy = false;
       stepRestarts = 0;
       setStatus();
-      // D-052: заявка «дожать», ждавшая конца шага, выполняется сразу — уже как
+      // D-025: заявка «дожать», ждавшая конца шага, выполняется сразу — уже как
       // свободный читающий шаг, а не как второй запуск поверх первого.
       try {
         if (typeof resumeDeferredNudge === "function") resumeDeferredNudge();

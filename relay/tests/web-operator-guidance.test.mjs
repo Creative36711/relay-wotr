@@ -211,3 +211,31 @@ test("Relay pult can request project validation without starting the auto-cycle"
   assert.match(app, /\/api\/project-approval/);
   assert.match(app, /Автоцикл не включается/);
 });
+
+test("blocked queue row is named with its reason instead of a cheerful ready-to-step status", () => {
+  // 28.11: строка 41f6f0cf лежала в blocked, а пульт говорил «готов к шагу»:
+  // человек жал «Шаг», Координатор называл ту же карточку, enqueue отвечал
+  // дублем, и через минуту всё повторялось (D-026).
+  const result = helpers.operatorGuidance(snapshot({
+    counts: { waiting: 0, inFlight: 0, blocked: 1, slots: 4 },
+    queue: [{
+      "ID": "q-41f6", "Заголовок": "Integration Auditor", "Роль": "Integration Auditor",
+      "Статус": "blocked", "Комментарий": "роль или её функция изменились перед выдачей",
+    }],
+  }));
+  assert.equal(result.canStep, false, "шаг не предлагается: он вернётся тем же отказом");
+  assert.match(result.title, /приостановлена/);
+  assert.match(result.detail, /Integration Auditor/);
+  assert.match(result.detail, /роль или её функция изменились/);
+  assert.match(result.detail, /«в очередь»/, "названо действие, которое возвращает строку в работу");
+  assert.doesNotMatch(result.title, /готов к ручному шагу/);
+});
+
+test("waiting work still wins the card, but held rows are mentioned beside it", () => {
+  const result = helpers.operatorGuidance(snapshot({
+    counts: { waiting: 2, inFlight: 0, blocked: 1, slots: 4 },
+    queue: [{ "ID": "q-2", "Заголовок": "Вторая", "Статус": "blocked", "Комментарий": "причина" }],
+  }));
+  assert.equal(result.canStep, true);
+  assert.match(result.detail, /1 приостановленных/);
+});
