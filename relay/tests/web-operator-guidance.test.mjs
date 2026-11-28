@@ -25,7 +25,7 @@ const snapshot = (overrides = {}) => ({
 
 test("unfinished heal + outstanding coordinator request gets clear safe guidance", () => {
   const shot = snapshot({
-    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:heal", scriptVersion: "1.34.1" }],
+    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:heal", scriptVersion: "1.36.6" }],
     turnRequest: { id: "q-test-123", claimed: false },
   });
   const result = helpers.operatorGuidance(shot);
@@ -41,7 +41,7 @@ test("unfinished heal + outstanding coordinator request gets clear safe guidance
 
 test("expect:plan is described as an active wait, not orphaned work or a request to click Step", () => {
   const result = helpers.operatorGuidance(snapshot({
-    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:plan", scriptVersion: "1.35.2" }],
+    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:plan", scriptVersion: "1.36.6" }],
   }));
   assert.equal(result.canStep, false);
   // Шаг не «запрещён», а переназван: маркер уже в чате, его надо применить.
@@ -150,7 +150,7 @@ test("support report captures coordinator blockers, pult network history and saf
     version: "1.34.1",
     cycle: { turn: "coordinator", round: 2 },
     lastStep: { why: "ожидает admin-вкладку" },
-    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:heal", scriptVersion: "1.33.1" }],
+    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:heal", scriptVersion: "1.36.6" }],
     turnRequest: { id: "q-support-1", createdAt: "2026-11-27T11:33:51.000Z", claimed: false },
     events: [{
       at: "2026-11-27T12:00:00.000Z", slot: "admin", kind: "state", level: "warn",
@@ -230,28 +230,31 @@ test("blocked queue row is named with its reason instead of a cheerful ready-to-
   // не мог. Петлю ловит служба (она не запрашивает ход при живых blocked), а
   // пульт обязан оставить человеку действие.
   assert.equal(result.canStep, true, "шаг остаётся: приостановленные строки не мешают новой работе");
-  assert.match(result.title, /приостановлена/);
-  assert.match(result.detail, /Integration Auditor/);
+  assert.match(result.title, /Ждут решения/);
+  assert.match(result.title, /в очереди/);
   assert.match(result.detail, /роль или её функция изменились/);
-  assert.match(result.detail, /«в очередь»/, "названо действие, которое возвращает строку в работу");
+  assert.match(result.detail, /Нажмите «Шаг»/, "названо единственное действие");
   assert.doesNotMatch(result.title, /готов к ручному шагу/);
 });
 
-test("приостановленные строки дают кнопки возврата прямо в подсказке", () => {
-  // 28.11: текст говорил «нажмите «в очередь» в разделе Очередь», а рядом не
-  // было ни одной кнопки, и «Шаг» был мёртв — пульт не разрешал ничего.
+test("подсказка не предлагает кнопок действий: только причина и «Шаг»", () => {
+  // Владелец: интерфейс должен быть максимально простым и не предлагать
+  // ничего, что может привести к ошибке. Кнопки возврата, добавленные в D-028,
+  // ровно это и делали: две из трёх вели к ошибке.
   const result = helpers.operatorGuidance(snapshot({
-    counts: { waiting: 0, inFlight: 0, blocked: 2, slots: 4 },
+    counts: { waiting: 0, inFlight: 0, blocked: 3, slots: 4 },
     queue: [
       { "ID": "q-a", "Заголовок": "Integration audit", "Статус": "blocked", "Комментарий": "причина A" },
       { "ID": "q-b", "Заголовок": "Другая карточка", "Статус": "blocked", "Комментарий": "причина B" },
     ],
   }));
-  assert.equal(result.actions.length, 2, "по кнопке на строку");
-  assert.deepEqual(result.actions.map((action) => action.id), ["q-a", "q-b"]);
-  assert.equal(result.actions[0].requeue, true);
-  assert.match(result.actions[0].label, /Вернуть: Integration audit/);
-  assert.match(result.detail, /«Шаг» ниже запрашивает ход Координатора/);
+  assert.equal(result.canStep, true, "единственная кнопка — «Шаг»");
+  assert.equal(result.actions, undefined, "выбора действий нет: ошибиться негде");
+  assert.match(result.title, /Ждут решения: 3 строки/);
+  assert.match(result.detail, /Причина: причина A/);
+  assert.match(result.detail, /служба сама уберёт безнадёжные строки/,
+    "сказано, что чинить не нужно — это делает служба");
+  assert.doesNotMatch(result.detail, /«в очередь»/, "ручных команд возврата больше нет");
 });
 
 test("waiting work still wins the card, but held rows are mentioned beside it", () => {

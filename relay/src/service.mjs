@@ -80,7 +80,7 @@ const SLOT_CACHE_MS = 30000;
 
 /** Кеш справочника ролей: настройка, а не данные миссии. */
 const ROLES_CACHE_MS = 60000;
-const SUPPORTED_SCRIPT_VERSION = "1.34.1";
+const SUPPORTED_SCRIPT_VERSION = "1.36.6";
 const TURN_REQUEST_TTL_MS = 15 * 60_000;
 const TURN_REQUEST_CLAIM_MS = 30_000;
 const CLIENT_ACTIVE_MS = 3 * 60_000;
@@ -1370,6 +1370,47 @@ export function createService({
         if (origin !== "auto") await record({ kind: "tick", level: "warn", text: `шаг не запущен: ${why}` });
         return { ok: false, planned: 0, requested: 0, why, plans: [], agentRequests: [], turnRequested: false };
       }
+      // D-029: безнадёжные задания на агента убирает сама служба.
+      //
+      // Человек не должен разбираться, какую строку вернуть, а какую снять.
+      // 28.11 в очереди лежали две `provision`-строки под пару, у которой адрес
+      // давно есть («Экземпляры»: Integration Auditor × worker-2, состояние
+      // «создан»). Возврат такой строки в работу — это попытка создать второго
+      // агента той же роли; адрес на пару хранится один, и второй стал бы
+      // сиротой. Поэтому строку такого вида закрываем сами, с записью в журнал,
+      // и говорим, почему: не «мы что-то убрали», а «пара уже готова, задание
+      // больше не нужно».
+      //
+      // Условие узкое и проверяемое: только `provision`, только `blocked`, и
+      // только если `agentDecision` для этой пары говорит `use` — то есть
+      // адрес есть и он не чужой. Всё остальное человек видит как раньше.
+      const staleProvisions = [];
+      for (const item of data.queue) {
+        if (norm(item["Вид"]) !== PROVISION_KIND || norm(item["Статус"]) !== QUEUE.BLOCKED) continue;
+        const ready = agentDecision({
+          role: item["Роль"], slot: item["Слот"],
+          instances: data.instances || [],
+          legacyUrl: "",
+        });
+        if (ready.action === "use" && ready.url) staleProvisions.push(item);
+      }
+      for (const item of staleProvisions) {
+        const index = data.queue.findIndex((row) => norm(row["ID"]) === norm(item["ID"]));
+        if (index < 0) continue;
+        await store.updateRange("queue", index + 2, [queueToRow({
+          ...item, "Статус": QUEUE.CANCELLED, "Готово в": isoNow(now()),
+          "Комментарий": `снято службой: у пары ${item["Роль"]} × ${item["Слот"]} уже есть адрес — задание на создание агента больше не нужно`,
+        })]);
+        // Данные в памяти дальше по шагу должны видеть ту же картину.
+        data.queue[index] = { ...item, "Статус": QUEUE.CANCELLED, "Готово в": isoNow(now()) };
+        await record({
+          kind: "queue", level: "info", text:
+            `снято службой: задание «создать агента ${item["Роль"]}» для ${item["Слот"]} — ` +
+            "пара уже готова, второй агент на неё не нужен",
+          data: { itemId: item["ID"], role: item["Роль"], slot: item["Слот"] },
+        });
+      }
+
       // Ход завершён (D-025): приёмка приняла миссию — новых выдач нет.
       // Новый цикл открывает маркер Координатора (next не в done) либо
       // человек в листе «Настройки» (cycle.turn).

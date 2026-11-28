@@ -1326,6 +1326,27 @@
   }
 
   async function dispatchTask(card, roleName, mission = null, opts = {}) {
+    // Вход — либо страница Notion (объект с `id`), либо её id строкой.
+    //
+    // Relay выдаёт карточку как `work.card` — это id строкой (UUID). Старый
+    // путь через Координатора передавал сюда страницу целиком, и разница не
+    // проявлялась, пока выдача шла через него. 28.11 вкладка worker-2 получила
+    // карточку из очереди Relay, `card.id` у строки оказалось `undefined`, и
+    // Notion отказал «в адресе записи битый id «undefined» — запрос не
+    // отправлен». Выдача повторилась четыре раза подряд и встала.
+    //
+    // Нормализуем здесь, в одной точке: дальше весь код (предполётная проверка,
+    // журнал, `patch`) по-прежнему работает со страницей, а не с голым id.
+    const cardId = typeof card === "string" ? card.trim() : String(card?.id || "").trim();
+    if (!cardId) throw new Error("выдаче не передана карточка: нечего читать из Notion");
+    if (typeof isUuid === "function" && !isUuid(cardId)) {
+      throw new Error(`карточка «${cardId}» не UUID Notion — промпт из неё не собрать`);
+    }
+    if (typeof card === "string" || !card || typeof card !== "object") {
+      card = await notion("GET", `pages/${cardId}`).catch((error) => {
+        throw new Error(`карточка ${cardId} не прочитана: ${(error && error.message) || error}`);
+      });
+    }
     const role = (await roles()).find((r) => r.name === roleName);
     if (!role) throw new Error(`Роль «${roleName}» не найдена среди активных.`);
     // Защита перед любыми чтениями/записями карточки и журнала: повторная
