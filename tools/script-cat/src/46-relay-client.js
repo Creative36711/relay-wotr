@@ -40,6 +40,7 @@
     lastPresenceAt: 0,
     lastLocalHold: "",
     lastHoldReportAt: 0,
+    lastHoldHeartbeatAt: 0,
     // Ожидание в общем хранилище принадлежит другой роли: строка в журнал
     // пишется один раз, а не на каждом тике.
     foreignWaiting: "",
@@ -628,16 +629,29 @@
       // было непрозрачно: пульт видел hello, но не знал, почему pull не случился.
       // Записываем препятствие и в виджет, и в журнал пульта, с ограничением частоты.
       const holdKey = waiting ? `expect:${String(waiting.kind || "")}` : pending ? "pending" : "";
-      if (holdKey &&
-          (relayClient.lastLocalHold !== holdKey || Date.now() - Number(relayClient.lastHoldReportAt || 0) >= 60000)) {
-        const reason = waiting
-          ? `локально сохранено ожидание ${String(waiting.kind || "ход")}${waiting.runId ? ` (${String(waiting.runId).slice(0, 40)})` : ""}`
-          : "локально сохранён незавершённый pending-шаг";
+      // Тот же удержанный pull не переписывается каждые 60 секунд.
+      //
+      // Раньше гейт был `не тот ключ ИЛИ прошло 60 с`: 28.11 админская вкладка
+      // с сохранённым ожиданием `plan` писала warn-строку раз в минуту —
+      // с 12:50 до 13:27 в книге тридцать пять одинаковых строк, и настоящие
+      // события в этом шуме не читались.
+      //
+      // Теперь повторная запись — только когда состояние действительно
+      // менялось. Долгое удержание видно в «Последней жизни» по `beat`, а не
+      // повтором той же фразы. Тихая отметка раз в полчаса оставляет след,
+      // чтобы «держит» нельзя было спутать с «умерла».
+      const HOLD_HEARTBEAT_MS = 30 * 60_000;
+      // Причина одна и та же для первой записи и для тихой отметки.
+      const reason = waiting
+        ? `локально сохранено ожидание ${String(waiting.kind || "ход")}${waiting.runId ? ` (${String(waiting.runId).slice(0, 40)})` : ""}`
+        : "локально сохранён незавершённый pending-шаг";
+      if (holdKey && relayClient.lastLocalHold !== holdKey) {
         const text = relayClient.admin
           ? `Админская вкладка не опросила очередь Relay: ${reason}. Состояние не сброшено автоматически.`
           : `Клиент ${slotId} удерживает pull: ${reason}.`;
         relayClient.lastLocalHold = holdKey;
         relayClient.lastHoldReportAt = Date.now();
+        relayClient.lastHoldHeartbeatAt = Date.now();
         if (relayClient.admin) log(text, true, { ntfy: "quiet" });
         await relayPost({
           action: "event", slotId, kind: "state", level: relayClient.admin ? "warn" : "info", text,
@@ -653,6 +667,18 @@
         });
       }
       if (waiting || pending) await relayBeat(slotId, waiting || pending);
+      // Удержание продолжается — раз в полчаса тихая отметка вместо прежней
+      // ежеминутной warn-строки.
+      if (holdKey && Date.now() - Number(relayClient.lastHoldHeartbeatAt || 0) >= HOLD_HEARTBEAT_MS) {
+        relayClient.lastHoldHeartbeatAt = Date.now();
+        await relayPost({
+          action: "event", slotId, kind: "state", level: "info",
+          text: relayClient.admin
+            ? `Админская вкладка по-прежнему удерживает pull (${reason}). Ждёт конца своего хода.`
+            : `Клиент ${slotId} по-прежнему удерживает pull (${reason}).`,
+          data: { relayClientState: true, localBusy: true, localWaiting: holdKey, holdHeartbeat: true },
+        }).catch(() => {});
+      }
       return;
     }
     relayClient.lastLocalHold = "";
