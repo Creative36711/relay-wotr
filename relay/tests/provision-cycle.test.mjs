@@ -160,7 +160,11 @@ test("неудача не блокирует навсегда, но и не по
   clock += 11 * 60_000;
   const retried = await service.pull({ scriptVersion: "1.34.1", slotId: "worker-2", tab: "bb22" });
   assert.equal(retried.kind, "provision", "после окна ожидания попытка разрешена снова");
-  assert.match(retried.why, /не создался раньше/);
+  // D-027: повтор открывает ту же строку, поэтому причина берётся из неё —
+  // прежний отказ («сбой») остаётся виден вкладке, а второй строки не появляется.
+  assert.match(retried.why, /сбой/, "прежняя причина отказа видна и при повторе");
+  assert.equal(store.objects("queue").filter((row) => row["Вид"] === "provision").length, 1,
+    "повтор переоткрыл ту же строку, а не завёл новую");
 });
 
 test("без роли, слота или адреса строка не пишется молча", async () => {
@@ -261,4 +265,68 @@ test("пропавший лист «Экземпляры» создаётся с
   const row = store.objects("agents").find((item) => item["Роль"] === "Technical Artist");
   assert.equal(row["Слот"], "worker-2");
   assert.equal(row["Agent URL"], "https://arena.example/agent/ta-w2");
+});
+
+// ── D-027: отказ создания не копит строки на одну пару ───────────────────────
+
+test("отказ создания закрывает пару: второй попытки и второй строки нет", async () => {
+  const { service, store } = makeService({ queue: [queueRow({ id: "q-1", role: "Technical Artist" })] });
+  const first = await service.pull({ scriptVersion: "1.34.1", slotId: "worker-2", tab: "aa11" });
+  assert.equal(first.kind, "provision");
+  await service.agentReady({
+    role: "Technical Artist", slotId: "worker-2", tab: "aa11", queueId: first.queueId,
+    failed: true, note: "в профиле не задан безопасный bootstrap-пробник",
+  });
+  const rows = () => store.objects("queue").filter((row) => row["Вид"] === "provision");
+  assert.equal(rows().length, 1, "одна строка на пару");
+  assert.equal(rows()[0]["Статус"], "blocked");
+
+  // 28.11: следующая вкладка снова видела «агента нет» и заводила ещё одну
+  // строку — в книге их стало три на одну и ту же причину.
+  const again = await service.pull({ scriptVersion: "1.34.1", slotId: "worker-2", tab: "aa22" });
+  assert.notEqual(again.kind, "provision", "второе задание не выдаётся");
+  assert.equal(rows().length, 1, "и не создаётся");
+  assert.match(again.why, /уже отказало|приостановлено|подожди|ждём|причина/i);
+});
+
+test("пара с известным отказом не получает карточку: работа не уезжает в сломанную пару", async () => {
+  const { service, store } = makeService({ queue: [queueRow({ id: "q-1", role: "Technical Artist", slot: "worker-2" })] });
+  // Строка закреплена за worker-2: другого выбора у диспетчера нет.
+  const first = await service.pull({ scriptVersion: "1.34.1", slotId: "worker-2", tab: "aa11" });
+  assert.equal(first.kind, "provision");
+  await service.agentReady({
+    role: "Technical Artist", slotId: "worker-2", tab: "aa11", queueId: first.queueId,
+    failed: true, note: "вкладка опознана как worker-1",
+  });
+  const step = await service.step({ origin: "panel" });
+  assert.equal(step.planned, 0, "карточка не выдана паре с известным отказом");
+  assert.equal(step.requested, 0, "и второе задание на ту же пару не создаётся");
+  assert.notEqual(step.turnRequested, true, "петля ходов Координатора не заводится");
+  const provisionRows = store.objects("queue").filter((row) => row["Вид"] === "provision");
+  assert.equal(provisionRows.length, 1, "на пару осталась одна строка задания");
+
+  // Следующий pull той же пары называет причину, а не молчит.
+  const again = await service.pull({ scriptVersion: "1.34.1", slotId: "worker-2", tab: "aa22" });
+  assert.notEqual(again.kind, "provision");
+  assert.match(String(again.why || ""), /worker-1|сбой|отказало|приостановлено/i);
+});
+
+test("возврат строки из пульта снимает ожидание и пускает повтор", async () => {
+  const { service, store } = makeService({ queue: [queueRow({ id: "q-1", role: "Technical Artist", slot: "worker-2" })] });
+  const first = await service.pull({ scriptVersion: "1.34.1", slotId: "worker-2", tab: "aa11" });
+  await service.agentReady({
+    role: "Technical Artist", slotId: "worker-2", tab: "aa11", queueId: first.queueId,
+    failed: true, note: "в профиле не задан безопасный bootstrap-пробник",
+  });
+  // До возврата пара ждёт: окно отказа ещё не истекло.
+  const held = await service.pull({ scriptVersion: "1.34.1", slotId: "worker-2", tab: "aa22" });
+  assert.notEqual(held.kind, "provision");
+
+  const back = await service.requeue({ itemId: first.queueId, reason: "причина устранена" });
+  assert.equal(back.ok, true);
+  // Человек нажал «в очередь» — ждать ещё десять минут нельзя.
+  const again = await service.pull({ scriptVersion: "1.34.1", slotId: "worker-2", tab: "aa33" });
+  assert.equal(again.kind, "provision", "возвращённая строка снова выдаётся");
+  assert.equal(store.objects("queue").filter((row) => row["Вид"] === "provision").length, 1,
+    "новая строка на ту же пару не создана");
 });

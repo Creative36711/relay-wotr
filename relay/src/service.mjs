@@ -459,13 +459,57 @@ export function createService({
     // `leased` как «не ждущее», заводила второе задание и тоже его забирала.
     // Вкладок у слота бывает две (после перезагрузки, дубль окна), и каждая
     // создавала своего агента — второго потом некуда девать.
+    //
+    // D-027: сюда же относится и `blocked` — недавний отказ той же пары.
+    //
+    // 28.11 на одну пару (Integration Auditor, worker-2) в книге лежало три
+    // строки подряд: `08:56:58` (worker-1), `08:57:09` (worker-3) — и каждая
+    // со своей причиной. Отказ закрывал строку как `blocked`, `agentDecision`
+    // снова видел «агента нет», и следующий `pull` заводил новую. Причина у
+    // всех одна, лечится она вне очереди, а строки копятся молча.
+    //
+    // Открытое задание и есть память об отказе: пока оно не закрыто человеком
+    // («снять» в пульте) или новой попыткой, второй строки не появляется.
+    // Новая попытка переоткрывает ТУ ЖЕ строку, а не заводит вторую: иначе
+    // на одну пару копится по строке на каждый отказ.
+    let reopenedBlocked = null;
     const pending = data.queue.find((item) =>
       norm(item["Вид"]) === PROVISION_KIND &&
       norm(item["Роль"]) === norm(role) &&
       norm(item["Слот"]) === norm(slot.slotId) &&
-      [QUEUE.WAITING, QUEUE.LEASED].includes(norm(item["Статус"])));
-    if (pending) return { ok: false, why: `задание на агента ${role} в ${slot.slotId} уже в очереди`, pending };
+      [QUEUE.WAITING, QUEUE.LEASED, QUEUE.BLOCKED].includes(norm(item["Статус"])));
+    if (pending) {
+      const blocked = norm(pending["Статус"]) === QUEUE.BLOCKED;
+      if (blocked) {
+        // Прежняя причина остаётся в «Комментарии»: она нужна вкладке и пульту.
+        const index = data.queue.findIndex((item) => norm(item["ID"]) === norm(pending["ID"]));
+        if (index >= 0) {
+          await store.updateRange("queue", index + 2, [queueToRow({
+            ...pending, "Статус": QUEUE.WAITING, "Готово в": "", "Взял слот": "", "Взято в": "",
+          })]);
+          reopenedBlocked = { ...pending, "Статус": QUEUE.WAITING };
+          await record({
+            slot: slot.slotId, account: slot.account, kind: "provision", level: "info",
+            text: `повтор создания агента ${role} в ${slot.slotId}: строка ${pending["ID"]} снова открыта ` +
+              `(прежняя причина: ${clip(String(pending["Комментарий"] || "не названа"), 160)})`,
+            data: { role, slot: slot.slotId, queueId: pending["ID"] },
+          });
+        }
+      }
+      if (!reopenedBlocked) {
+        return {
+          ok: false,
+          wait: blocked,
+          pending,
+          why: blocked
+            ? `создание агента ${role} в ${slot.slotId} уже отказало (строка ${pending["ID"]}): ` +
+              `${pending["Комментарий"] || "причина не названа"}. Второе задание не создаю`
+            : `задание на агента ${role} в ${slot.slotId} уже в очереди`,
+        };
+      }
+    }
 
+    if (reopenedBlocked) return { ok: true, item: reopenedBlocked, reopened: true };
     const item = makeQueueItem({
       card: "", title: `Создать агента: ${role}`, role, fn: "",
       slot: slot.slotId, kind: "provision",
@@ -2078,6 +2122,18 @@ export function createService({
       "Комментарий": clip(`${reason}${previousWhy ? `; до этого: ${previousWhy}` : ""}`, 400),
     };
     await store.updateRange("queue", index + 2, [queueToRow(next)]);
+    // Возврат задания на агента снимает и страж пары: человек только что
+    // сказал «пробуй снова», и десять минут ожидания после этого — отказ,
+    // которого никто не просил.
+    if (norm(item["Вид"]) === PROVISION_KIND) {
+      if (memory.agentCreateFailures instanceof Map) {
+        memory.agentCreateFailures.delete(agentRetryKey(item["Роль"], item["Слот"]));
+      }
+      // Захват памяти живёт минуты после выдачи: без снятия кнопка «в очередь»
+      // открывала строку, а `takeProvision` отказывал «уже взято» — и человек
+      // видел, что возврат не сработал.
+      if (memory.provisionClaims instanceof Map) memory.provisionClaims.delete(`provision:${item["ID"]}`);
+    }
     await record({
       kind: "queue", text: `возвращена в очередь: ${item["Заголовок"] || item["Карточка"]} (${item["Роль"] || "роль не названа"}) — ${reason}`,
       card: item["Карточка"],
