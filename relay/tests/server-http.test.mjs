@@ -66,7 +66,7 @@ test("вкладка забирает работу через /api/agent", async
     const pull = await (await fetch(`${ctx.base}/api/agent`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "pull", slotId: "worker-2", tab: "aa11", scriptVersion: "1.36.7" }),
+      body: JSON.stringify({ action: "pull", slotId: "worker-2", tab: "aa11", scriptVersion: "1.36.8" }),
     })).json();
     assert.equal(pull.ok, true);
     assert.equal(pull.work.card, "c-1");
@@ -134,7 +134,7 @@ test("запрос допуска из пульта требует same-origin �
     const hello = await (await fetch(`${ctx.base}/api/agent`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "hello", account: "creative36711@gmail.com", tab: "approval-tab", scriptVersion: "1.36.7",
+      body: JSON.stringify({ action: "hello", account: "creative36711@gmail.com", tab: "approval-tab", scriptVersion: "1.36.8",
         projectId, projectName: "WOTR", projectApproved: false, projectBlockReason: "unapproved" }),
     })).json();
     assert.equal(hello.ok, true);
@@ -151,7 +151,7 @@ test("запрос допуска из пульта требует same-origin �
     });
     const result = await response.json();
     assert.equal(result.ok, true);
-    const delivered = await ctx.service.hello({ account: "creative36711@gmail.com", tab: "approval-tab", scriptVersion: "1.36.7",
+    const delivered = await ctx.service.hello({ account: "creative36711@gmail.com", tab: "approval-tab", scriptVersion: "1.36.8",
       projectId, projectName: "WOTR", projectApproved: false, projectBlockReason: "unapproved" });
     assert.equal(delivered.projectApprovalRequest.id, result.requestId);
   } finally {
@@ -165,7 +165,7 @@ test("подробная причина проверки допуска попа
     const projectId = "123e4567-e89b-12d3-a456-426614174000";
     const response = await fetch(`${ctx.base}/api/agent`, {
       method: "POST", headers: { origin: "https://arena.ai", "content-type": "application/json" },
-      body: JSON.stringify({ action: "event", slotId: "admin", tab: "approval-result-tab", scriptVersion: "1.36.7",
+      body: JSON.stringify({ action: "event", slotId: "admin", tab: "approval-result-tab", scriptVersion: "1.36.8",
         kind: "state", level: "warn", text: "Проверка отказана",
         data: { projectApprovalResult: false, projectId, projectName: "WOTR",
           projectApprovalFailure: "Drive: папка проекта недоступна" } }),
@@ -303,7 +303,7 @@ test("пульт сохраняет секреты локально; тольк�
 
     const helloResponse = await fetch(`${ctx.base}/api/agent`, {
       method: "POST", headers: { origin: "https://arena.ai", "content-type": "application/json" },
-      body: JSON.stringify({ action: "hello", account: "creative36711@gmail.com", tab: "settings-tab", scriptVersion: "1.36.7",
+      body: JSON.stringify({ action: "hello", account: "creative36711@gmail.com", tab: "settings-tab", scriptVersion: "1.36.8",
         projectId: project.id, projectName: project.name, projectConfigUpdatedAt: "", projectApproved: true,
         projectBlockReason: "", localBusy: false }),
     });
@@ -339,7 +339,7 @@ test("пульт сохраняет секреты локально; тольк�
     assert.equal((await activate.json()).activeProjectId, nextProject.id);
     const oldTabHello = await fetch(`${ctx.base}/api/agent`, {
       method: "POST", headers: { origin: "https://arena.ai", "content-type": "application/json" },
-      body: JSON.stringify({ action: "hello", account: "creative36711@gmail.com", tab: "old-project-tab", scriptVersion: "1.36.7",
+      body: JSON.stringify({ action: "hello", account: "creative36711@gmail.com", tab: "old-project-tab", scriptVersion: "1.36.8",
         projectId: project.id, projectName: project.name, localBusy: false }),
     });
     const selection = await oldTabHello.json();
@@ -355,7 +355,7 @@ test("пульт сохраняет секреты локально; тольк�
     });
     const clearedHello = await fetch(`${ctx.base}/api/agent`, {
       method: "POST", headers: { origin: "https://arena.ai", "content-type": "application/json" },
-      body: JSON.stringify({ action: "hello", account: "creative36711@gmail.com", tab: "active-cleared-tab", scriptVersion: "1.36.7",
+      body: JSON.stringify({ action: "hello", account: "creative36711@gmail.com", tab: "active-cleared-tab", scriptVersion: "1.36.8",
         projectId: nextProject.id, projectName: nextProject.name, projectConfigUpdatedAt: "", projectApproved: true, localBusy: false }),
     });
     const cleared = await clearedHello.json();

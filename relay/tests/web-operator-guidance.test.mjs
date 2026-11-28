@@ -25,7 +25,7 @@ const snapshot = (overrides = {}) => ({
 
 test("unfinished heal + outstanding coordinator request gets clear safe guidance", () => {
   const shot = snapshot({
-    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:heal", scriptVersion: "1.36.7" }],
+    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:heal", scriptVersion: "1.36.8" }],
     turnRequest: { id: "q-test-123", claimed: false },
   });
   const result = helpers.operatorGuidance(shot);
@@ -41,7 +41,7 @@ test("unfinished heal + outstanding coordinator request gets clear safe guidance
 
 test("expect:plan is described as an active wait, not orphaned work or a request to click Step", () => {
   const result = helpers.operatorGuidance(snapshot({
-    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:plan", scriptVersion: "1.36.7" }],
+    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:plan", scriptVersion: "1.36.8" }],
   }));
   assert.equal(result.canStep, false);
   // Шаг не «запрещён», а переназван: маркер уже в чате, его надо применить.
@@ -150,7 +150,7 @@ test("support report captures coordinator blockers, pult network history and saf
     version: "1.34.1",
     cycle: { turn: "coordinator", round: 2 },
     lastStep: { why: "ожидает admin-вкладку" },
-    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:heal", scriptVersion: "1.36.7" }],
+    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:heal", scriptVersion: "1.36.8" }],
     turnRequest: { id: "q-support-1", createdAt: "2026-11-27T11:33:51.000Z", claimed: false },
     events: [{
       at: "2026-11-27T12:00:00.000Z", slot: "admin", kind: "state", level: "warn",
@@ -233,7 +233,7 @@ test("blocked queue row is named with its reason instead of a cheerful ready-to-
   assert.match(result.title, /Ждут решения/);
   assert.match(result.title, /в очереди/);
   assert.match(result.detail, /роль или её функция изменились/);
-  assert.match(result.detail, /Нажмите «Шаг»/, "названо единственное действие");
+  assert.match(result.detail, /«Шаг» вернёт строку в работу сам/, "названо единственное действие");
   assert.doesNotMatch(result.title, /готов к ручному шагу/);
 });
 
@@ -251,8 +251,8 @@ test("подсказка не предлагает кнопок действий
   assert.equal(result.canStep, true, "единственная кнопка — «Шаг»");
   assert.equal(result.actions, undefined, "выбора действий нет: ошибиться негде");
   assert.match(result.title, /Ждут решения: 3 строки/);
-  assert.match(result.detail, /Причина: причина A/);
-  assert.match(result.detail, /служба сама уберёт безнадёжные строки/,
+  assert.match(result.detail, /Служба объясняет/);
+  assert.match(result.detail, /«Шаг» вернёт строку в работу сам/,
     "сказано, что чинить не нужно — это делает служба");
   assert.doesNotMatch(result.detail, /«в очередь»/, "ручных команд возврата больше нет");
 });
