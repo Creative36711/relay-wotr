@@ -1368,6 +1368,22 @@
         let problem = "";
         if (typeof relayConfigured === "function" && relayConfigured() && typeof relayEnqueueTask === "function") {
           const queued = await relayEnqueueTask(card, route.roleName);
+          if (queued && queued.ok && queued.duplicate) {
+            // D-026: «уже в очереди» — не новая постановка. Раньше здесь был
+            // общий `ok`, и строка писалась как успех: пульт говорил «поставлена
+            // в очередь Relay», хотя служба ничего не добавила и ничего не
+            // выдаст, пока причину не убрали.
+            const waiting = String(queued.item?.Статус || queued.item?.status || "").toLowerCase() === "waiting";
+            GM_setValue("cfn-dispatch-miss", 0);
+            log(
+              waiting
+                ? `Карточка «${taskTitle(card)}» уже стоит в очереди Relay для ${route.roleName} (${queued.itemId || "строка без ID"}); новую не создаю.`
+                : `Карточка «${taskTitle(card)}» уже в очереди Relay для ${route.roleName} (${queued.itemId || "строка без ID"}, ${queued.item?.Статус || "статус не назван"}); новую не создаю.`,
+              true,
+              { ntfy: "quiet" },
+            );
+            return true;
+          }
           if (queued && queued.ok) {
             GM_setValue("cfn-dispatch-miss", 0);
             log(`Карточка «${taskTitle(card)}» поставлена в очередь Relay для ${route.roleName}; дальше её выдаст служба подходящему слоту.`);

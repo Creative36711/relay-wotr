@@ -104,6 +104,29 @@ test("пульт ставит карточку в очередь и снимае
   }
 });
 
+test("пульт возвращает приостановленную строку в очередь (D-026)", async () => {
+  const ctx = await startServer();
+  try {
+    // blocked рождается отказом выдачи, а не рукой человека; проверяем саму
+    // команду и её ответ пульту через боевой HTTP-путь.
+    const added = await (await fetch(`${ctx.base}/api/control`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "enqueue", card: "c-9", title: "Придержанная", role: "Technical Artist" }),
+    })).json();
+    assert.equal(added.ok, true);
+    const back = await (await fetch(`${ctx.base}/api/control`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "requeue", itemId: added.itemId }),
+    })).json();
+    assert.equal(back.ok, true);
+    assert.equal(back.already, true, "строка уже ждёт выдачи — возврат не создаёт вторую");
+  } finally {
+    await ctx.close();
+  }
+});
+
 test("запрос допуска из пульта требует same-origin и доходит до живой admin-вкладки", async () => {
   const ctx = await startServer();
   try {

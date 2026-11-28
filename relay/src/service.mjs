@@ -1391,8 +1391,33 @@ export function createService({
       if (!issued.length && !agentRequests.length) {
         const turn = String(data.settings["cycle.turn"] || "coordinator");
         const waiting = data.queue.filter((item) => norm(item["Статус"]) === QUEUE.WAITING).length;
+        // Приостановленные строки: работа есть, но её никто не выдаст, пока
+        // причину не убрали. Это не «очередь пуста» и не повод спрашивать
+        // Координатора — именно на этом 28.11 родилась петля.
+        const blockedItems = data.queue.filter((item) => norm(item["Статус"]) === QUEUE.BLOCKED);
         const live = data.runs.filter(isLiveRun).length;
         if (turn === "warden") why = "миссия у приёмки (Warden): ждёт accept или rework";
+        else if (!waiting && !live && blockedItems.length) {
+          // D-026. Пока в очереди есть `blocked`, планирующий ход ничего не
+          // даёт: Координатор называет ту же карточку, `enqueue` видит её же
+          // дублем и отвечает `duplicate`, вкладка не получает ничего, а через
+          // минуту приходит новый запрос — 16:26–16:28 карточка `41f6f0cf`
+          // прошла так три круга. Поэтому ход не запрашивается вовсе: пульт
+          // называет, что именно приостановлено и чем это лечится.
+          const first = blockedItems[0];
+          const label = `${first["Заголовок"] || first["Карточка"] || "строка"}${first["Роль"] ? ` (${first["Роль"]})` : ""}`;
+          why = `в очереди ${blockedItems.length} приостановленных строк — ${label}` +
+            `${blockedItems.length > 1 ? " и другие" : ""}: выдаче они не подлежат. ` +
+            `Причина: ${clip(String(first["Комментарий"] || "не названа"), 200)}. ` +
+            "Ход Координатора не запрашиваю: он назовёт ту же карточку, и она снова упрётся в эту же строку. " +
+            "Уберите причину и верните строку в очередь (пульт: «в очередь»).";
+          memory.lastTick = now();
+          memory.lastStep = { at: isoNow(now()), count: 0, why, turnRequested: false, turnRequestId: "", blocked: blockedItems.length };
+          const repeated = origin === "auto" && memory.lastAutoIdleReason === why;
+          if (!repeated) await record({ kind: "tick", level: "warn", text: `шаг: ${why}`, data: { blocked: blockedItems.map((item) => item["ID"]) } });
+          memory.lastAutoIdleReason = origin === "auto" ? why : "";
+          return { ok: true, planned: 0, requested: 0, why, plans: [], agentRequests, turnRequested: false, blocked: blockedItems.length, summary: data.settings };
+        }
         else if (!waiting && turn === "coordinator" && ["panel", "auto"].includes(origin) && live === 0) {
           let request = memory.coordinatorTurnRequest;
           if (!request || now() - Number(request.createdAt || 0) > TURN_REQUEST_TTL_MS) {
@@ -1479,7 +1504,10 @@ export function createService({
       });
       return {
         ok: true,
-        why: "просьба передана: вкладка сделает шаг в течение пятнадцати секунд и дочитает ответ",
+        // Срок не обещаем: вкладка может быть занята долгим шагом (D-025), и
+        // «пятнадцать секунд» превращалось в обещание, которое не выполнялось.
+        // Нажатие означает, что просьба принята и ждёт своего тика.
+        why: "просьба принята: админ-вкладка дочитает ответ на ближайшем тике, когда освободится",
       };
     }
     // Пауза вкладки — не повод молчать: называем её причину и что именно снять.
@@ -1661,6 +1689,22 @@ export function createService({
       pauseReason: memory.pauseReason,
       lastStep: memory.lastStep,
       maxParallel: Number(data.settings["cycle.maxParallel"]) || 1,
+      // «Экземпляры» — адрес пары (роль × слот) — обязательны во снимке.
+      //
+      // D-026. Вкладке адрес доставки нужен из пары, а не из строки «Ролей»:
+      // у неадминских ролей `Agent URL` там пуст по закону (D-015). Вкладка
+      // спрашивает его у снимка (`relayInstances` → `instanceFor`), а снимок
+      // этого ключа не отдавал ни в одной сборке — список всегда был пуст, и
+      // `dispatchTask` отказывал «роль или её функция изменились перед
+      // выдачей» при живой роли и живом экземпляре (28.11, worker-2).
+      //
+      // Отдаём только то, что нужно для адреса и для честной причины отказа:
+      // роль, слот, адрес, состояние, жизнь и заметку. Ничего лишнего из
+      // «Экземпляров» наружу не уезжает.
+      instances: (data.instances || []).map((item) => ({
+        role: item.role, slot: item.slot, url: item.url || "",
+        state: item.state || "", lastSeen: item.lastSeen || "", note: item.note || "",
+      })),
       slots: [...bySlot.values()],
       queue: data.queue.filter((item) => ["waiting", "blocked", "leased"].includes(norm(item["Статус"]))),
       runs: live,
@@ -1934,6 +1978,24 @@ export function createService({
     );
     if (duplicate) {
       if (norm(duplicate["Роль"]) === norm(role) && norm(duplicate["Вид"]) === norm(kind)) {
+        // Приостановленная строка — не «уже в очереди».
+        //
+        // Раньше здесь было одно `duplicate: true` на все открытые статусы, и
+        // для `blocked` оно означало: работа «поставлена», а на самом деле её
+        // никто не выдаст. 28.11 Координатор трижды называл карточку
+        // `41f6f0cf`, трижды получал бодрый дубль, и цикл крутился вхолостую.
+        // Теперь причина называется и уходит в ответ вкладке.
+        if (norm(duplicate["Статус"]) === QUEUE.BLOCKED) {
+          return {
+            ok: false,
+            blocked: true,
+            duplicate: true,
+            itemId: duplicate["ID"],
+            why: `карточка ${cardId} уже в очереди, но строка ${duplicate["ID"]} приостановлена ` +
+              `(${clip(String(duplicate["Комментарий"] || "причина не названа"), 160)}). ` +
+              "Новая строка не создаётся: сначала уберите причину и верните строку в очередь",
+          };
+        }
         return { ok: true, duplicate: true, itemId: duplicate["ID"], item: duplicate };
       }
       return { ok: false, why: `карточка ${cardId} уже в очереди для роли «${duplicate["Роль"]}" (${duplicate["Статус"]}, строка ${duplicate["ID"]})` };
@@ -1975,6 +2037,52 @@ export function createService({
     await store.updateRange("queue", index + 2, [queueToRow(next)]);
     await record({ kind: "queue", text: `снято из очереди: ${item["Карточка"]} — ${reason}`, card: item["Карточка"] });
     return { ok: true, itemId };
+  }
+
+  /**
+   * Вернуть приостановленную строку в очередь.
+   *
+   * `blocked` — это не «работа кончилась», а «выдача не состоялась»: строка
+   * лежит с причиной и ждёт, когда причину уберут. В прежних сборках убрать её
+   * было нечем: `claimable` берёт только `waiting`, а превратить `blocked` в
+   * `waiting` не умела ни одна команда. 28.11 карточка `41f6f0cf` (Integration
+   * Auditor, worker-2) умерла так в 08:57 и не выдавалась уже никогда — при
+   * этом пульт при каждом «Шаге» заводил ход Координатору, тот называл ту же
+   * карточку, `enqueue` видел её же дублем и отвечал `duplicate`, а вкладка не
+   * получала ничего. Из пульта это выглядело петлёй.
+   *
+   * Условия простые и физические: строку нельзя вернуть, пока её держит слот
+   * (`leased`) — там сначала отчёт; повторный вызов на `waiting` ничего не
+   * ломает и отвечает «уже в очереди».
+   */
+  async function requeue({ itemId = "", reason = "возвращена человеком" } = {}) {
+    const data = await loadAll();
+    const index = data.queue.findIndex((item) => norm(item["ID"]) === norm(itemId));
+    if (index < 0) return { ok: false, why: `строки ${itemId} нет` };
+    const item = data.queue[index];
+    const status = norm(item["Статус"]);
+    if (status === QUEUE.WAITING) return { ok: true, already: true, itemId, why: "строка уже ждёт выдачи" };
+    if (status === QUEUE.LEASED) {
+      return { ok: false, why: `строка ${itemId} в работе на слоте ${item["Взял слот"]}: сначала нужен отчёт вкладки` };
+    }
+    if (![QUEUE.BLOCKED].includes(status)) {
+      return { ok: false, why: `строку ${itemId} нельзя вернуть: она ${status || "без статуса"}; вернуть можно только приостановленную` };
+    }
+    const previousWhy = clip(String(item["Комментарий"] || ""), 200);
+    const next = {
+      ...item,
+      "Статус": QUEUE.WAITING,
+      "Готово в": "",
+      "Взял слот": "",
+      "Взято в": "",
+      "Комментарий": clip(`${reason}${previousWhy ? `; до этого: ${previousWhy}` : ""}`, 400),
+    };
+    await store.updateRange("queue", index + 2, [queueToRow(next)]);
+    await record({
+      kind: "queue", text: `возвращена в очередь: ${item["Заголовок"] || item["Карточка"]} (${item["Роль"] || "роль не названа"}) — ${reason}`,
+      card: item["Карточка"],
+    });
+    return { ok: true, itemId, item: next, previousWhy };
   }
 
   /** Обработка одного запроса протокола. Возвращает объект ответа. */
@@ -2020,6 +2128,7 @@ export function createService({
       case CONTROL.NUDGE: return nudge(body);
       case CONTROL.MODE: return setMode({ mode: body.mode });
       case CONTROL.ENQUEUE: return enqueue(body);
+      case CONTROL.REQUEUE: return requeue(body);
       case CONTROL.CANCEL: return cancel(body);
       case CONTROL.SETUP: return setup(body);
       case CONTROL.INPUT:
@@ -2032,7 +2141,7 @@ export function createService({
   return {
     handle, hello, pull, beat, report, event, step, pause, resume, setMode, agentReady,
     bootAutoRunner, stopAutoRunner,
-    enqueue, cancel, setup, requestProjectApproval, notionTokenSet, notionNet, rolesToBook, measureBook, retryTurn, nudge, takeNudge, snapshot, incidentPackage, loadAll, record, memory, sheetTitles,
+    enqueue, requeue, cancel, setup, requestProjectApproval, notionTokenSet, notionNet, rolesToBook, measureBook, retryTurn, nudge, takeNudge, snapshot, incidentPackage, loadAll, record, memory, sheetTitles,
     // Только для тестов: эти функции не входят в протокол и не должны
     // вызываться из вкладки. Отдельным объектом, чтобы «наружу» случайно не
     // уехал лишний вход.

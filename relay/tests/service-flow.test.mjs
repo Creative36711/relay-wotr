@@ -271,3 +271,72 @@ test("повтор enqueue одной карточки и роли идемпо�
   assert.equal(again.duplicate, true);
   assert.equal(store.objects("queue").length, 1, "повтор не создаёт вторую строку");
 });
+
+// ── D-026: снимок отдаёт «Экземпляры», приостановленная строка не крутит ход ──
+
+test("снимок отдаёт «Экземпляры»: вкладке нужен адрес пары, а не строка роли", async () => {
+  const { service } = makeService();
+  const shot = await service.snapshot();
+  assert.ok(Array.isArray(shot.instances), "instances есть в снимке: без него вкладка всегда видит пустой адрес");
+  assert.ok(shot.instances.length > 0, "тестовые агенты попали в снимок");
+  const one = shot.instances.find((item) => item.role === "Technical Artist" && item.slot === "worker-1");
+  assert.ok(one, "пара (роль, слот) названа");
+  assert.match(one.url, /^https:\/\/arena\.example\//, "адрес пары отдан вкладке");
+  assert.equal(one.state, "создан");
+  // Наружу уезжает только то, что нужно для выдачи: служебных полей нет.
+  assert.equal(one.key, undefined, "внутренний ключ пары не уезжает");
+  assert.equal(one.jobId, undefined, "Job ID не уезжает");
+});
+
+test("приостановленная строка возвращается в очередь и снова выдаётся", async () => {
+  const { service, store } = makeService({
+    queue: [queueRow({ id: "q-b", card: "c-b", role: "Technical Artist", status: "blocked" })],
+  });
+  // Пока строка приостановлена, выдачи нет: до D-026 это выглядело как
+  // «очередь пуста», и цикл бесконечно звал Координатора.
+  const before = await service.pull({ scriptVersion: "1.34.1", slotId: "worker-1" });
+  assert.equal(before.work, null);
+  const back = await service.requeue({ itemId: "q-b", reason: "роль исправлена" });
+  assert.equal(back.ok, true);
+  assert.equal(store.objects("queue")[0]["Статус"], "waiting");
+  const after = await service.pull({ scriptVersion: "1.34.1", slotId: "worker-1" });
+  assert.equal(after.work?.card, "c-b", "возвращённая строка выдаётся как обычная");
+});
+
+test("возврат занятой строки запрещён: сначала отчёт вкладки", async () => {
+  const { service } = makeService({ queue: [queueRow({ id: "q-1", card: "c-1", role: "Technical Artist" })] });
+  await service.pull({ scriptVersion: "1.34.1", slotId: "worker-1" });
+  const back = await service.requeue({ itemId: "q-1" });
+  assert.equal(back.ok, false);
+  assert.match(back.why, /сначала нужен отчёт/);
+});
+
+test("повторная постановка приостановленной карточки не выдаётся за успех", async () => {
+  const { service, store } = makeService({
+    queue: [queueRow({ id: "q-b", card: "c-b", role: "Technical Artist", status: "blocked" })],
+  });
+  const again = await service.enqueue({ card: "c-b", role: "Technical Artist", title: "Та же" });
+  assert.equal(again.ok, false, "дубль приостановленной строки — не «поставлено в очередь»");
+  assert.equal(again.blocked, true);
+  assert.equal(again.itemId, "q-b");
+  assert.match(again.why, /приостановлена/);
+  assert.equal(store.objects("queue").length, 1, "вторая строка не создана");
+});
+
+test("приостановленная строка останавливает петлю: ход Координатора не запрашивается", async () => {
+  const { service, store } = makeService({
+    queue: [queueRow({ id: "q-b", card: "c-b", role: "Technical Artist", status: "blocked" })],
+  });
+  // Заполняем причину так, как её пишет выдача.
+  const row = store.sheets.queue[1];
+  row[12] = "роль или её функция изменились перед выдачей";
+  const shot = await service.snapshot();
+  assert.equal(shot.counts.blocked, 1);
+  const step = await service.step({ origin: "panel" });
+  assert.equal(step.planned, 0);
+  assert.notEqual(step.turnRequested, true, "27.11–28.11: именно этот запрос крутил петлю");
+  assert.match(step.why, /приостановленных строк/);
+  assert.match(step.why, /приостановлена|изменились/);
+  const ticks = store.objects("events").filter((event) => event["Вид"] === "tick");
+  assert.ok(ticks.some((event) => /приостановленных строк/.test(event["Текст"])), "причина попала в журнал");
+});

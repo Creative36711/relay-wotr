@@ -221,6 +221,10 @@ details > summary::marker { color: var(--muted); }
   font-size: 13px;
 }
 .item .tag { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+/* D-026: приостановленная строка видна как «работа, которую держат», а не как
+   обычная очередь — у неё своя причина и своё действие «в очередь». */
+.item.blocked { border-color: var(--warn); background: #1d1a16; }
+.item.blocked .meta { color: var(--warn); font-size: 12px; display: block; margin-top: 3px; }
 
 .events {
   margin: 10px 0 0;

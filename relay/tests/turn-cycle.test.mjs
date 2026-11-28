@@ -474,7 +474,10 @@ test("«дожать ход»: просьба доходит до админ-в�
 
   const asked = await service.handle({ action: "nudge" });
   assert.equal(asked.ok, true, asked.why);
-  assert.match(asked.why, /вкладка сделает шаг/);
+  // D-026: срок не обещается — вкладка может быть занята собственным шагом
+  // (D-025), и «пятнадцать секунд» были обещанием, которое не выполнялось.
+  assert.match(asked.why, /просьба принята/);
+  assert.doesNotMatch(asked.why, /пятнадцати секунд/);
 
   // Вкладка спрашивает только просьбу: работы в ответе быть не может.
   const first = await service.handle({ action: "pull", slotId: "admin", tab: "t-admin", nudgeOnly: true });
