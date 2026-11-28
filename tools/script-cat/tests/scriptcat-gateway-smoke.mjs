@@ -43,16 +43,20 @@ const networkStart = source.indexOf('  const networkish = (text) =>');
 const networkEnd = source.indexOf('\n\n  /**', networkStart);
 assert.ok(networkStart > 0 && networkEnd > networkStart, 'network error classifier exists');
 const networkish = new Function(`${source.slice(networkStart, networkEnd)}\nreturn networkish;`)();
+// D-032: gateway зовёт journalIdProblem, а isUuid он получает вместе с куском
+// исходника. Кусок начинается там, где объявлен `isUuid`, иначе проверка не
+// находится и вызов падает на ReferenceError.
+const isUuidStart = source.indexOf('  const isUuid = (value) =>');
 const gatewayStart = source.indexOf('  async function gateway(action, fileId, extra = {}) {');
 const gatewayEnd = source.indexOf('\n  // ───────────────────────────── Notion', gatewayStart);
-assert.ok(gatewayStart > 0 && gatewayEnd > gatewayStart, 'active gateway transport exists');
+assert.ok(isUuidStart > 0 && gatewayStart > isUuidStart && gatewayEnd > gatewayStart, 'active gateway transport exists');
 const makeGateway = ({ store, request, fetchImpl }) => {
   const waits = [];
   // D-041: шлюз зовёт fetchWithTimeout (fetch + таймаут); в пробе таймаут не
   // нужен — pass-through к моку fetch, логика путей и тело запроса не меняются.
   const gateway = new Function(
     'GM_getValue', 'K', 'request', 'networkish', 'sleep', 'fetchWithTimeout',
-    `${source.slice(gatewayStart, gatewayEnd)}\nreturn gateway;`,
+    `${source.slice(isUuidStart, gatewayEnd)}\nreturn gateway;`,
   )(
     (key, fallback) => (store.has(key) ? store.get(key) : fallback),
     keys,
@@ -82,13 +86,16 @@ const baseStore = () => new Map([
     },
     fetchImpl: async () => { throw new Error('fetch fallback must not run'); },
   });
-  assert.deepEqual(await gateway('createLog', '', { dispatchId: 'dispatch-1', runId: 'run-1' }), response);
+  assert.deepEqual(await gateway('createLog', '', {
+    dispatchId: '55555555-5555-4555-8555-555555555555', runId: '66666666-6666-4666-8666-666666666666',
+  }), response);
   assert.equal(calls.length, 1, 'successful GM request is not duplicated');
   assert.equal(calls[0].method, 'POST');
   assert.equal(calls[0].url, store.get(keys.gwUrl));
   assert.equal(calls[0].headers['Content-Type'], 'text/plain;charset=utf-8');
   assert.deepEqual(calls[0].payload, {
-    action: 'createLog', fileId: '', key: 'test-gateway-key', dispatchId: 'dispatch-1', runId: 'run-1',
+    action: 'createLog', fileId: '', key: 'test-gateway-key',
+    dispatchId: '55555555-5555-4555-8555-555555555555', runId: '66666666-6666-4666-8666-666666666666',
   });
 }
 
@@ -111,15 +118,16 @@ const baseStore = () => new Map([
       return { status: 200, json: async () => ({ ok: true, fileId: 'drive-file-123456', name: 'dispatch_run.md' }) };
     },
   });
-  const result = await gateway('createLog', '', { dispatchId: 'dispatch-2', runId: 'run-2' });
+  // D-032: журнал открывается только по UUID — так вызывающий код и делает.
+  const result = await gateway('createLog', '', { dispatchId: '11111111-1111-4111-8111-111111111111', runId: '22222222-2222-4222-8222-222222222222' });
   assert.equal(result.fileId, 'drive-file-123456');
   assert.equal(attempts, 2, 'GM retry is bounded at two attempts');
   assert.equal(waits.length, 2, 'only the two bounded network retries wait');
   assert.deepEqual(new Set(gmPayloads), new Set([gmPayloads[0]]), 'same identity is reused on retry');
   assert.equal(fetchCalls.length, 1, 'one fetch fallback follows exhausted GM attempts');
   assert.equal(fetchCalls[0].url, store.get(keys.gwUrl));
-  assert.equal(JSON.parse(fetchCalls[0].options.body).dispatchId, 'dispatch-2');
-  assert.equal(JSON.parse(fetchCalls[0].options.body).runId, 'run-2');
+  assert.equal(JSON.parse(fetchCalls[0].options.body).dispatchId, '11111111-1111-4111-8111-111111111111');
+  assert.equal(JSON.parse(fetchCalls[0].options.body).runId, '22222222-2222-4222-8222-222222222222');
 }
 
 // 3. A clear server refusal is not retried and does not fall through to fetch.
@@ -133,7 +141,7 @@ const baseStore = () => new Map([
     fetchImpl: async () => { fetchCalls += 1; throw new Error('must not retry a refusal'); },
   });
   await assert.rejects(
-    () => gateway('createLog', '', { dispatchId: 'dispatch-3', runId: 'run-3' }),
+    () => gateway('createLog', '', { dispatchId: '33333333-3333-4333-8333-333333333333', runId: '44444444-4444-4444-8444-444444444444' }),
     (error) => {
       assert.match(error.message, /шлюз Drive отказал/);
       assert.equal(error.refused, true);

@@ -138,15 +138,23 @@ for (const url of [`http://notion.so/${A.id}`, `https://notion.so.evil.invalid/$
   assert.equal(lookupId(url), '', url);
 
 // Старый шлюз 1.5 игнорирует projectId: перед записью он обязан быть отклонён.
-const gatewaySource = cut('  async function gateway(action, fileId, extra = {}) {', '  async function gatewayWithCredentials(');
+// D-032: gateway зовёт isUuid/journalIdProblem (журнал открывается только по
+// UUID). Стенд обязан вырезать и их, иначе вызов падает на ReferenceError, а
+// не проверяет проект.
+const idHelpers = cut('  const isUuid = (value) =>', '  async function notion(method, path, body) {');
+const gatewaySource = idHelpers + cut('  async function gateway(action, fileId, extra = {}) {', '  async function gatewayWithCredentials(');
 const gateway = (active, responder) => new Function('ACTIVE_PROFILE', 'GM_getValue', 'K', 'gatewayWithCredentials', `${gatewaySource}\nreturn gateway;`)(active, () => 'secret', { gwUrl: 'url', gwKey: 'key' }, responder);
 const seen = [];
 let transport = gateway(A, async (action, _file, extra) => { seen.push({ action, extra }); return { ok: true, version: '1.5' }; });
-await assert.rejects(() => transport('createLog', '', {}), /не подтвердил этот проект/);
+await assert.rejects(
+  () => transport('createLog', '', { dispatchId: id(5), runId: id(6) }),
+  /не подтвердил этот проект/,
+  'проверка проекта не обходится корректными номерами журнала',
+);
 assert.deepEqual(seen.map((r) => r.action), ['ping']);
 seen.length = 0;
 transport = gateway({ ...A, legacy: false }, async (action, _file, extra) => { seen.push({ action, extra }); return action === 'ping' ? { ok: true, projectScoped: true, projectId: A.id, project: { name: A.driveFolder }, artifacts: { name: 'artifacts' } } : { ok: true, fileId: 'a-file' }; });
-assert.equal((await transport('createLog', '', { dispatchId: id(3) })).fileId, 'a-file');
+assert.equal((await transport('createLog', '', { dispatchId: id(3), runId: id(4) })).fileId, 'a-file');
 assert.deepEqual(seen.map((r) => r.action), ['ping', 'createLog']);
 assert.equal(seen[1].extra.projectId, A.id);
 seen.length = 0;
