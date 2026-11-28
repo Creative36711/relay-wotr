@@ -25,7 +25,7 @@ const snapshot = (overrides = {}) => ({
 
 test("unfinished heal + outstanding coordinator request gets clear safe guidance", () => {
   const shot = snapshot({
-    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:heal", scriptVersion: "1.36.8" }],
+    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:heal", scriptVersion: "1.36.9" }],
     turnRequest: { id: "q-test-123", claimed: false },
   });
   const result = helpers.operatorGuidance(shot);
@@ -41,7 +41,7 @@ test("unfinished heal + outstanding coordinator request gets clear safe guidance
 
 test("expect:plan is described as an active wait, not orphaned work or a request to click Step", () => {
   const result = helpers.operatorGuidance(snapshot({
-    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:plan", scriptVersion: "1.36.8" }],
+    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:plan", scriptVersion: "1.36.9" }],
   }));
   assert.equal(result.canStep, false);
   // Шаг не «запрещён», а переназван: маркер уже в чате, его надо применить.
@@ -150,7 +150,7 @@ test("support report captures coordinator blockers, pult network history and saf
     version: "1.34.1",
     cycle: { turn: "coordinator", round: 2 },
     lastStep: { why: "ожидает admin-вкладку" },
-    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:heal", scriptVersion: "1.36.8" }],
+    scriptClients: [{ slotId: "admin", localBusy: true, localWaiting: "expect:heal", scriptVersion: "1.36.9" }],
     turnRequest: { id: "q-support-1", createdAt: "2026-11-27T11:33:51.000Z", claimed: false },
     events: [{
       at: "2026-11-27T12:00:00.000Z", slot: "admin", kind: "state", level: "warn",

@@ -202,7 +202,12 @@ const load = ({ gm, fetchImpl }) => {
     gm: () => ({ body: { ok: false, error: 'duplicate' } }),
     fetchImpl: () => ({ body: { ok: false, error: 'duplicate' } }),
   });
-  await assert.rejects(() => api.gateway('createLog', 'x', {}), /duplicate/, 'для не-append это отказ');
+  // D-032: журнал открывается только по UUID, поэтому «duplicate» проверяется
+  // на honest-номерах — иначе отказ приходит раньше и говорит о другом.
+  await assert.rejects(
+    () => api.gateway('createLog', 'x', { dispatchId: '77777777-7777-4777-8777-777777777777', runId: '88888888-8888-4888-8888-888888888888' }),
+    /duplicate/, 'для не-append это отказ',
+  );
 }
 
 // 9. Шаг говорит об этом вслух и снимает ожидание с уже оформленной карточки:

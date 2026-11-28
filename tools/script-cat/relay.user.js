@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Relay — передача хода между агентами
 // @namespace    https://arena.ai/
-// @version      1.36.8
+// @version      1.36.9
 // @updateURL    https://raw.githubusercontent.com/Creative36711/relay-wotr/main/tools/script-cat/relay.user.js
 // @downloadURL  https://raw.githubusercontent.com/Creative36711/relay-wotr/main/tools/script-cat/relay.user.js
 // @description  Цикл Координатор → исполнитель → Координатор: агент сам коммитит, пушит и мержит PR; ScriptCat ждёт мерж и нажимает Continue.
@@ -97,7 +97,7 @@
     // D-073: отпечаток сборки вшивает build.mjs (SHA-256 источника). Номер версии
     // говорит «какой выпуск», отпечаток — «какая именно сборка»: без него проверка
     // «работает новая версия, а не прежняя под новым номером» невозможна.
-    buildFingerprint: "8cb4d02bce54a4b4",
+    buildFingerprint: "5c4b057665c06ac3",
     repo: "", // для ссылки на PR из номера
     tickMs: 15000,
     mergeGraceMs: 90000, // сколько ждём мерж, прежде чем нажать кнопки за агента
@@ -895,7 +895,7 @@
 
   const NTFY_BASE = "https://ntfy.sh";
   const SCRIPT_VERSION =
-    (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.36.8";
+    (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.36.9";
 
   /** «https://ntfy.sh/topic?x=1» и «topic» одинаково дают topic. */
   function normalizeNtfyTopic(raw) {
@@ -2838,6 +2838,26 @@
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value || "").trim());
 
   /**
+   * Годится ли пара номеров для журнала Drive.
+   *
+   * D-032. Шлюз принимает журнал только по UUID (`^[0-9a-f-]{36}$`) и на любом
+   * другом номере отвечает одной строкой: «Некорректные Dispatch ID или Run ID».
+   * Связать этот отказ не с чем: номер выдачи приходит из службы, человек его не
+   * пишет, а выдача закрывается как failed и строка уходит в `blocked`.
+   *
+   * 28.11 служба выдавала `r-20261128200440-4rg6kggm` (25 знаков) — каждый такой
+   * ход упирался в этот отказ. Теперь служба выдаёт UUID (D-032 в relay), а
+   * здесь — проверка до запроса: отказ называет, какой именно номер не годится,
+   * и что с этим делать. Тот же `isUuid` нужен маркеру, чату и журналу ответа,
+   * поэтому одного соглашения достаточно на всех путях.
+   */
+  const journalIdProblem = (dispatchId, runId) => {
+    if (!isUuid(dispatchId)) return `номер карточки «${String(dispatchId || "").trim() || "пусто"}» — не UUID`;
+    if (!isUuid(runId)) return `номер выдачи «${String(runId || "").trim() || "пусто"}» — не UUID`;
+    return "";
+  };
+
+  /**
    * Привести имена полей результата к каноническим только после проверки ID.
    * Чужие и отсутствующие значения не подменяются значениями ожидания:
    * вызывающий код оставляет ожидание и сохраняет отвергнутый результат.
@@ -2945,6 +2965,25 @@
    * как у пушей.
    */
   async function gateway(action, fileId, extra = {}) {
+    // D-032: журнал выдачи проверяется ДО запроса. Шлюз ответил бы одной
+    // строкой «Некорректные Dispatch ID или Run ID», и по ней нельзя понять,
+    // какой из двух номеров плох и кто его таким сделал. Человек номеров не
+    // пишет — их даёт служба, поэтому отказ должен называть номер и адрес
+    // причины, а не отправлять Мастера читать код Apps Script.
+    if (action === "createLog") {
+      const problem = journalIdProblem(extra.dispatchId, extra.runId);
+      if (problem) {
+        const error = new Error(
+          `журнал выдачи не открыть: ${problem}. Журнал Drive принимает только UUID ` +
+            `(8-4-4-4-12 знаков); такой номер должен приходить от службы Relay — ` +
+            `обновите службу до 1.36.7. Ничего не отправлено, карточка не тронута.`,
+        );
+        error.relay = "gateway";
+        error.refused = true;
+        error.reason = problem;
+        throw error;
+      }
+    }
     const credentials = { url: GM_getValue(K.gwUrl, ""), key: GM_getValue(K.gwKey, "") };
     if (typeof ACTIVE_PROFILE !== "undefined" && !ACTIVE_PROFILE.legacy) {
       if (ACTIVE_PROFILE.invalid) throw new Error("Профиль недоступен: запрос в Drive запрещён.");

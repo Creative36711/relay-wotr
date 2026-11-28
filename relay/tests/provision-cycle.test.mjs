@@ -33,7 +33,7 @@ const makeService = (initial = {}) => {
 
 test("нет агента — вкладка получает задание создать его, а не «жди»", async () => {
   const { service } = makeService({ queue: [queueRow({ id: "q-1", card: "c-1", role: "Technical Artist" })] });
-  const pulled = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa11" });
+  const pulled = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa11" });
   assert.equal(pulled.ok, true);
   assert.equal(pulled.kind, "provision", "это задание, а не работа");
   assert.equal(pulled.work, null);
@@ -44,7 +44,7 @@ test("нет агента — вкладка получает задание с�
 
 test("задание адресовано тому слоту, который спросил, а не первому свободному", async () => {
   const { service, store } = makeService({ queue: [queueRow({ id: "q-1", role: "Technical Artist" })] });
-  await service.pull({ scriptVersion: "1.36.8", slotId: "worker-3", tab: "cc33" });
+  await service.pull({ scriptVersion: "1.36.9", slotId: "worker-3", tab: "cc33" });
   const tasks = store.objects("queue").filter((row) => row["Вид"] === "provision");
   assert.equal(tasks.length, 1);
   assert.equal(tasks[0]["Слот"], "worker-3", "агент появляется там, где спросили");
@@ -53,7 +53,7 @@ test("задание адресовано тому слоту, который с
 
 test("адрес, сообщённый вкладкой, попадает в «Экземпляры» и закрывает задание", async () => {
   const { service, store } = makeService({ queue: [queueRow({ id: "q-1", role: "Technical Artist" })] });
-  await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa11" });
+  await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa11" });
 
   const ready = await service.agentReady({
     role: "Technical Artist", slotId: "worker-2",
@@ -90,12 +90,12 @@ test("agentReady закрывает точный активный queueId, а н
 
 test("после создания агента та же карточка достаётся вкладке с адресом", async () => {
   const { service } = makeService({ queue: [queueRow({ id: "q-1", card: "c-1", role: "Technical Artist" })] });
-  const pulled = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa11" });
+  const pulled = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa11" });
   assert.equal(pulled.kind, "provision");
 
   await service.agentReady({ role: "Technical Artist", slotId: "worker-2", url: "https://arena.example/list/ta", tab: "aa11" });
 
-  const work = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa11" });
+  const work = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa11" });
   assert.equal(work.kind, undefined, "теперь это работа, а не задание");
   assert.equal(work.work.card, "c-1");
   // Раньше здесь всегда было пусто: адрес брали из строки роли, а роли в плане
@@ -106,7 +106,7 @@ test("после создания агента та же карточка дос
 test("адрес соседнего контейнера не подставляется: у каждой пары свой", async () => {
   const { service } = makeService({ queue: [queueRow({ id: "q-1", card: "c-1", role: "Technical Artist" })] });
   await service.agentReady({ role: "Technical Artist", slotId: "worker-2", url: "https://arena.example/list/ta" });
-  const pulled = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-3", tab: "cc33" });
+  const pulled = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-3", tab: "cc33" });
   assert.equal(pulled.kind, "provision", "в worker-3 агента ещё нет — нужен свой");
 });
 
@@ -121,7 +121,7 @@ test("повторное сообщение адреса не плодит вт�
 
 test("создать не удалось — причина записана, а не проглочена", async () => {
   const { service, store } = makeService({ queue: [queueRow({ id: "q-1", role: "Technical Artist" })] });
-  await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa11" });
+  await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa11" });
   const failed = await service.agentReady({
     role: "Technical Artist", slotId: "worker-2", tab: "aa11",
     note: "не хватило квоты контейнера", failed: true,
@@ -147,10 +147,10 @@ test("неудача не блокирует навсегда, но и не по
   });
   const service = createService({ store, now: () => clock, log: () => {} });
 
-  await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2" });
+  await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2" });
   await service.agentReady({ role: "Technical Artist", slotId: "worker-2", failed: true, note: "сбой" });
 
-  const again = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "bb22" });
+  const again = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "bb22" });
   assert.notEqual(again.kind, "provision", "тот же отказ второй раз не превращается в задание");
   assert.match(again.why, /приостановлено/);
   assert.match(again.why, /сбой/, "причина отказа названа, а не проглочена");
@@ -158,7 +158,7 @@ test("неудача не блокирует навсегда, но и не по
     "вторая строка задания не заводится");
 
   clock += 11 * 60_000;
-  const retried = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "bb22" });
+  const retried = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "bb22" });
   assert.equal(retried.kind, "provision", "после окна ожидания попытка разрешена снова");
   // D-027: повтор открывает ту же строку, поэтому причина берётся из неё —
   // прежний отказ («сбой») остаётся виден вкладке, а второй строки не появляется.
@@ -182,9 +182,9 @@ test("без роли, слота или адреса строка не пише
 
 test("вторая вкладка того же слота не получает то же задание повторно", async () => {
   const { service, store } = makeService({ queue: [queueRow({ id: "q-1", role: "Technical Artist" })] });
-  const first = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa11" });
+  const first = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa11" });
   assert.equal(first.kind, "provision");
-  const second = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa99" });
+  const second = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa99" });
   assert.notEqual(second.kind, "provision", "одна пара — одно задание");
   assert.equal(store.objects("queue").filter((row) => row["Вид"] === "provision").length, 1);
 });
@@ -193,7 +193,7 @@ test("наследование: адрес из строки роли закры
   const { service, store } = makeService({ queue: [queueRow({ id: "q-1", card: "c-1", role: "Technical Artist" })] });
   // Старая база: адрес лежит в строке роли, листа «Экземпляры» ещё нет.
   store.sheets.roles = [["Роль"], ["Technical Artist"]];
-  const pulled = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-1", tab: "aa11" });
+  const pulled = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-1", tab: "aa11" });
   // Роли из Notion в тесте нет, значит адреса тоже нет — но главное здесь то,
   // что запрос не падает и остаётся заданием, а не отказом.
   assert.equal(pulled.ok, true);
@@ -227,7 +227,7 @@ test("шаг с готовым агентом выдаёт карточку вм
 test("шаг и вкладка не создают агента дважды", async () => {
   const { service, store } = makeService({ queue: [queueRow({ id: "q-1", role: "Technical Artist" })] });
   await service.step({ origin: "panel" });
-  await service.pull({ scriptVersion: "1.36.8", slotId: "worker-1", tab: "aa11" });
+  await service.pull({ scriptVersion: "1.36.9", slotId: "worker-1", tab: "aa11" });
   const tasks = store.objects("queue").filter((row) => row["Вид"] === "provision");
   assert.equal(tasks.length, 1, "одна пара — одно задание, кто бы ни спросил");
 });
@@ -271,7 +271,7 @@ test("пропавший лист «Экземпляры» создаётся с
 
 test("отказ создания закрывает пару: второй попытки и второй строки нет", async () => {
   const { service, store } = makeService({ queue: [queueRow({ id: "q-1", role: "Technical Artist" })] });
-  const first = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa11" });
+  const first = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa11" });
   assert.equal(first.kind, "provision");
   await service.agentReady({
     role: "Technical Artist", slotId: "worker-2", tab: "aa11", queueId: first.queueId,
@@ -283,7 +283,7 @@ test("отказ создания закрывает пару: второй по
 
   // 28.11: следующая вкладка снова видела «агента нет» и заводила ещё одну
   // строку — в книге их стало три на одну и ту же причину.
-  const again = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa22" });
+  const again = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa22" });
   assert.notEqual(again.kind, "provision", "второе задание не выдаётся");
   assert.equal(rows().length, 1, "и не создаётся");
   assert.match(again.why, /уже отказало|приостановлено|подожди|ждём|причина/i);
@@ -292,7 +292,7 @@ test("отказ создания закрывает пару: второй по
 test("пара с известным отказом не получает карточку: работа не уезжает в сломанную пару", async () => {
   const { service, store } = makeService({ queue: [queueRow({ id: "q-1", role: "Technical Artist", slot: "worker-2" })] });
   // Строка закреплена за worker-2: другого выбора у диспетчера нет.
-  const first = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa11" });
+  const first = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa11" });
   assert.equal(first.kind, "provision");
   await service.agentReady({
     role: "Technical Artist", slotId: "worker-2", tab: "aa11", queueId: first.queueId,
@@ -306,26 +306,26 @@ test("пара с известным отказом не получает кар
   assert.equal(provisionRows.length, 1, "на пару осталась одна строка задания");
 
   // Следующий pull той же пары называет причину, а не молчит.
-  const again = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa22" });
+  const again = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa22" });
   assert.notEqual(again.kind, "provision");
   assert.match(String(again.why || ""), /worker-1|сбой|отказало|приостановлено/i);
 });
 
 test("возврат строки из пульта снимает ожидание и пускает повтор", async () => {
   const { service, store } = makeService({ queue: [queueRow({ id: "q-1", role: "Technical Artist", slot: "worker-2" })] });
-  const first = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa11" });
+  const first = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa11" });
   await service.agentReady({
     role: "Technical Artist", slotId: "worker-2", tab: "aa11", queueId: first.queueId,
     failed: true, note: "в профиле не задан безопасный bootstrap-пробник",
   });
   // До возврата пара ждёт: окно отказа ещё не истекло.
-  const held = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa22" });
+  const held = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa22" });
   assert.notEqual(held.kind, "provision");
 
   const back = await service.requeue({ itemId: first.queueId, reason: "причина устранена" });
   assert.equal(back.ok, true);
   // Человек нажал «в очередь» — ждать ещё десять минут нельзя.
-  const again = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-2", tab: "aa33" });
+  const again = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-2", tab: "aa33" });
   assert.equal(again.kind, "provision", "возвращённая строка снова выдаётся");
   assert.equal(store.objects("queue").filter((row) => row["Вид"] === "provision").length, 1,
     "новая строка на ту же пару не создана");
@@ -339,7 +339,7 @@ test("успешное создание агента закрывает приз
   const { service, store } = makeService({
     queue: [queueRow({ id: "q-1", role: "Technical Artist", slot: "worker-1" })],
   });
-  const first = await service.pull({ scriptVersion: "1.36.8", slotId: "worker-1", tab: "aa11" });
+  const first = await service.pull({ scriptVersion: "1.36.9", slotId: "worker-1", tab: "aa11" });
   assert.equal(first.kind, "provision");
   await service.agentReady({
     role: "Technical Artist", slotId: "worker-1", tab: "aa11", queueId: first.queueId,
